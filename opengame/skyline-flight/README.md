@@ -52,4 +52,4 @@ Still to port: the other three cities and their airports, the six city-to-city r
 
 ## Testing
 
-In the browser console, `SF.runHeadlessDemo()` flies the whole demo without rendering and returns the scorecard. It should be grade A after about 465 s of simulated time. `SF.advance(seconds)` jumps the running game forward.
+In the browser console, `SF.runHeadlessDemo()` flies the whole demo without rendering and returns the scorecard. It should be grade A after about 615 s of simulated time. `SF.advance(seconds)` jumps the running game forward.
