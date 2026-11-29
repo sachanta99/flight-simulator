@@ -71,18 +71,19 @@
 
   function runwayTexture() {
     const cv = document.createElement("canvas");
-    cv.width = 256; cv.height = 4096;
+    const H = 8192;
+    cv.width = 256; cv.height = H;
     const g = cv.getContext("2d");
-    g.fillStyle = "#3a3d42"; g.fillRect(0, 0, 256, 4096);
+    g.fillStyle = "#3a3d42"; g.fillRect(0, 0, 256, H);
     const r = rng(3);
-    for (let i = 0; i < 9000; i++) { const v = 50 + 30 * r(); g.fillStyle = `rgba(${v},${v},${v + 4},0.35)`; g.fillRect(r() * 256, r() * 4096, 2, 3); }
-    const px = 4096 / C.RUNWAY_LENGTH; // pixels per metre along the runway (v=0 at threshold)
+    for (let i = 0; i < 18000; i++) { const v = 50 + 30 * r(); g.fillStyle = `rgba(${v},${v},${v + 4},0.35)`; g.fillRect(r() * 256, r() * H, 2, 3); }
+    const px = H / C.RUNWAY_LENGTH; // pixels per metre along the runway (v=0 at threshold)
     g.fillStyle = "#e8e8e8";
     // edge lines
-    g.fillRect(6, 0, 4, 4096); g.fillRect(246, 0, 4, 4096);
+    g.fillRect(6, 0, 4, H); g.fillRect(246, 0, 4, H);
     // centreline dashes
-    for (let m = 120; m < C.RUNWAY_LENGTH - 120; m += 60) g.fillRect(126, 4096 - (m + 30) * px, 4, 30 * px);
-    const marks = (m0, len, xs, w) => xs.forEach((x) => g.fillRect(x, 4096 - (m0 + len) * px, w, len * px));
+    for (let m = 120; m < C.RUNWAY_LENGTH - 120; m += 60) g.fillRect(126, H - (m + 30) * px, 4, 30 * px);
+    const marks = (m0, len, xs, w) => xs.forEach((x) => g.fillRect(x, H - (m0 + len) * px, w, len * px));
     // threshold piano keys at both ends
     const keys = [20, 44, 68, 92, 152, 176, 200, 224];
     marks(6, 45, keys, 14);
@@ -91,10 +92,10 @@
     marks(300, 45, [56, 180], 20);
     [150, 450, 600].forEach((m) => marks(m, 22, [70, 86, 162, 178], 8));
     // runway numbers
-    g.save(); g.font = "bold 70px sans-serif"; g.textAlign = "center";
-    g.translate(128, 4096 - 70 * px); g.scale(1, 1.6); g.fillText("36", 0, 0); g.restore();
-    g.save(); g.font = "bold 70px sans-serif"; g.textAlign = "center";
-    g.translate(128, 4096 - (C.RUNWAY_LENGTH - 70) * px); g.rotate(Math.PI); g.scale(1, 1.6); g.fillText("18", 0, 0); g.restore();
+    g.save(); g.font = "bold 64px sans-serif"; g.textAlign = "center";
+    g.translate(128, H - 70 * px); g.scale(1, 1.1); g.fillText("36", 0, 0); g.restore();
+    g.save(); g.font = "bold 64px sans-serif"; g.textAlign = "center";
+    g.translate(128, H - (C.RUNWAY_LENGTH - 70) * px); g.rotate(Math.PI); g.scale(1, 1.1); g.fillText("18", 0, 0); g.restore();
     const tex = new THREE.CanvasTexture(cv);
     tex.anisotropy = 8; tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
@@ -150,6 +151,19 @@
     geo.setAttribute("color", new THREE.BufferAttribute(cols, 3));
     geo.computeVertexNormals();
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: groundTexture() });
+    // Break up the visible tile repeat: blend the field texture with a second copy that is
+    // rotated, offset and scaled, and fade the field pattern out with distance.
+    mat.onBeforeCompile = (sh) => {
+      sh.fragmentShader = sh.fragmentShader.replace("#include <map_fragment>", `
+        #ifdef USE_MAP
+          vec2 uvB = mat2(0.799, -0.602, 0.602, 0.799) * vMapUv * 0.43 + vec2(0.37, 0.11);
+          vec3 tA = texture2D(map, vMapUv).rgb;
+          vec3 tB = texture2D(map, uvB).rgb;
+          float far = smoothstep(2500.0, 12000.0, length(vViewPosition));
+          vec3 tex = mix(mix(tA, tB, 0.45), vec3(0.8), far * 0.7);
+          diffuseColor.rgb *= tex;
+        #endif`);
+    };
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     scene.add(mesh);
@@ -433,63 +447,107 @@
   // ---------------------------------------------------------------------------
   function buildTrainer() {
     const g = new THREE.Group();
-    const white = new THREE.MeshLambertMaterial({ color: 0xf2f4f6 });
-    const red = new THREE.MeshLambertMaterial({ color: 0xd8262b });
-    const blue = new THREE.MeshLambertMaterial({ color: 0x2b4d9b });
-    const dark = new THREE.MeshLambertMaterial({ color: 0x22262c });
-    const glass = new THREE.MeshLambertMaterial({ color: 0x334c66, emissive: 0x0b1622 });
-    const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    const paint = (color, rough = 0.38, metal = 0.15) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
+    const white = paint(0xf4f5f7), red = paint(0xc8202a), blue = paint(0x1f3f8f);
+    const dark = paint(0x1d2025, 0.7, 0.3), tyre = paint(0x111214, 0.9, 0);
+    const glass = new THREE.MeshStandardMaterial({ color: 0x0f1c2a, roughness: 0.05, metalness: 0.9, envMapIntensity: 1.5 });
+    const add = (geo, mat, x = 0, y = 0, z = 0) => {
       const m = new THREE.Mesh(geo, mat);
-      m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
-      m.castShadow = true;
+      m.position.set(x, y, z);
+      m.castShadow = true; m.receiveShadow = true;
       g.add(m);
       return m;
     };
-    // fuselage along -Z (nose forward)
-    const body = new THREE.CylinderGeometry(0.62, 0.32, 6.4, 14);
-    body.rotateX(Math.PI / 2);
-    add(body, white, 0, 0, 0.4);
-    const nose = new THREE.CylinderGeometry(0.5, 0.64, 1.4, 14);
-    nose.rotateX(Math.PI / 2);
-    add(nose, white, 0, 0, -3.4);
-    add(new THREE.SphereGeometry(0.22, 10, 8), red, 0, 0, -4.15); // spinner
-    add(new THREE.BoxGeometry(1.15, 0.75, 1.9), glass, 0, 0.55, -1.2); // cabin glass
-    add(new THREE.BoxGeometry(1.3, 0.12, 6.5), blue, 0, -0.05, 0.4).scale.set(1.02, 1, 1); // cheat line
-    // high wing with red tips
-    add(new THREE.BoxGeometry(11, 0.16, 1.55), white, 0, 0.95, -1.0);
-    add(new THREE.BoxGeometry(0.8, 0.17, 1.56), red, 5.15, 0.95, -1.0);
-    add(new THREE.BoxGeometry(0.8, 0.17, 1.56), red, -5.15, 0.95, -1.0);
-    add(new THREE.BoxGeometry(0.08, 1.0, 0.1), dark, 1.6, 0.35, -0.9, 0, 0, -0.9); // struts
-    add(new THREE.BoxGeometry(0.08, 1.0, 0.1), dark, -1.6, 0.35, -0.9, 0, 0, 0.9);
-    // tail
-    const hstab = add(new THREE.BoxGeometry(3.8, 0.1, 0.95), white, 0, 0.12, 3.35);
-    const vfin = add(new THREE.BoxGeometry(0.1, 1.5, 1.1), red, 0, 0.85, 3.4, -0.25);
-    const elevator = add(new THREE.BoxGeometry(3.6, 0.07, 0.45), red, 0, 0.12, 3.95);
-    const rudder = add(new THREE.BoxGeometry(0.08, 1.35, 0.45), red, 0, 0.85, 4.0);
-    const aileronL = add(new THREE.BoxGeometry(2.4, 0.08, 0.35), red, -3.6, 0.9, -0.1);
-    const aileronR = add(new THREE.BoxGeometry(2.4, 0.08, 0.35), red, 3.6, 0.9, -0.1);
-    // gear (fixed-look but retractable in the sim: shown scaled by gearPos)
+    // Fuselage: a lathe profile (radius, station along the body; nose at -Z), slightly taller than wide
+    const prof = [[0, -4.2], [0.36, -4.12], [0.55, -3.85], [0.63, -3.3], [0.67, -2.3], [0.67, -0.9], [0.6, 0.4], [0.45, 1.9], [0.28, 3.3], [0.14, 4.15], [0.02, 4.3]];
+    const pts = prof.map(([r, y]) => new THREE.Vector2(r, y));
+    const bodyGeo = new THREE.LatheGeometry(pts, 32);
+    bodyGeo.rotateX(Math.PI / 2);
+    bodyGeo.scale(0.92, 1.12, 1);
+    add(bodyGeo, white, 0, 0, 0.3);
+    // Cheat lines: thin slices of a slightly larger lathe along each side
+    const stripePts = prof.slice(2, 9).map(([r, y]) => new THREE.Vector2(r * 1.012, y));
+    for (const phi of [Math.PI * 0.47, Math.PI * 1.47]) {
+      const sg = new THREE.LatheGeometry(stripePts, 32, phi, Math.PI * 0.06);
+      sg.rotateX(Math.PI / 2); sg.scale(0.92, 1.12, 1);
+      add(sg, blue, 0, 0, 0.3);
+      const sg2 = new THREE.LatheGeometry(stripePts, 32, phi + Math.PI * 0.065, Math.PI * 0.025);
+      sg2.rotateX(Math.PI / 2); sg2.scale(0.92, 1.12, 1);
+      add(sg2, red, 0, 0, 0.3);
+    }
+    // Spinner and cowling lip
+    const spin = new THREE.ConeGeometry(0.24, 0.55, 20);
+    spin.rotateX(-Math.PI / 2);
+    add(spin, red, 0, 0, -4.15);
+    // Cabin glass: a flattened dome under the wing, plus side windows
+    const canopy = new THREE.SphereGeometry(0.66, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+    canopy.scale(0.98, 0.62, 1.9);
+    add(canopy, glass, 0, 0.42, -1.25);
+    // Wing: extruded airfoil (leading edge forward), with red tips
+    const airfoil = (chord, thick) => {
+      const s = new THREE.Shape();
+      s.moveTo(0, 0);
+      s.bezierCurveTo(chord * 0.3, thick * 0.55, chord * 0.75, thick * 1.0, chord, thick * 0.25);
+      s.bezierCurveTo(chord * 0.98, -thick * 0.2, chord * 0.6, -thick * 0.25, 0, 0);
+      return s;
+    };
+    const wingGeo = (span, chord, thick) => {
+      const geo = new THREE.ExtrudeGeometry(airfoil(chord, thick), { depth: span, bevelEnabled: false, curveSegments: 10 });
+      geo.rotateY(Math.PI / 2); // chord along -Z (leading edge forward), span along +X
+      geo.translate(-span / 2, 0, 0);
+      return geo;
+    };
+    const wing = add(wingGeo(9.6, 1.6, 0.2), white, 0, 0.92, -0.25);
+    const tipL = add(wingGeo(0.8, 1.6, 0.2), red, -5.2, 0.92, -0.25);
+    const tipR = add(wingGeo(0.8, 1.6, 0.2), red, 5.2, 0.92, -0.25);
+    // Struts from the lower fuselage to the wing
+    for (const sx of [-1, 1]) {
+      const strut = new THREE.CylinderGeometry(0.04, 0.05, 2.25, 8);
+      const m = add(strut, white, sx * 1.35, 0.25, -1.05);
+      m.rotation.z = sx * 1.06;
+    }
+    // Tail: horizontal stabiliser, fin with a rudder, painted red
+    const hstab = add(wingGeo(3.6, 1.0, 0.09), white, 0, 0.18, 4.1);
+    const elevator = add(new THREE.BoxGeometry(3.5, 0.05, 0.42), white, 0, 0.18, 4.32);
+    const finShape = new THREE.Shape();
+    finShape.moveTo(0, 0); finShape.lineTo(1.35, 0); finShape.lineTo(0.95, 1.45); finShape.lineTo(0.45, 1.45); finShape.lineTo(0, 0);
+    const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.08, bevelEnabled: false });
+    finGeo.rotateY(-Math.PI / 2);
+    finGeo.translate(0.04, 0, 0);
+    const vfin = add(finGeo, red, 0, 0.3, 3.0);
+    const rudder = add(new THREE.BoxGeometry(0.07, 1.35, 0.38), red, 0, 1.0, 4.42);
+    const aileronL = add(new THREE.BoxGeometry(2.4, 0.05, 0.32), white, -3.5, 0.95, 0.15);
+    const aileronR = add(new THREE.BoxGeometry(2.4, 0.05, 0.32), white, 3.5, 0.95, 0.15);
+    // Landing gear with wheel fairings (scaled out of sight when retracted)
     const gear = new THREE.Group();
-    const wheel = new THREE.CylinderGeometry(0.3, 0.3, 0.2, 12);
+    const wheel = new THREE.CylinderGeometry(0.3, 0.3, 0.18, 18);
     wheel.rotateZ(Math.PI / 2);
-    for (const [x, z] of [[-1.1, -0.6], [1.1, -0.6], [0, -3.0]]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.9, 0.08), dark);
-      leg.position.set(x, -0.75, z);
-      const w = new THREE.Mesh(wheel, dark);
-      w.position.set(x, -1.2, z);
-      gear.add(leg, w);
+    const fairing = new THREE.SphereGeometry(0.34, 16, 10);
+    fairing.scale(0.55, 0.75, 1.5);
+    for (const [x, z, legLen] of [[-1.15, -0.55, 0.95], [1.15, -0.55, 0.95], [0, -3.25, 0.7]]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, legLen, 8), dark);
+      leg.position.set(x, -0.35 - legLen / 2, z);
+      if (x) leg.rotation.z = -Math.sign(x) * 0.45, leg.position.x = x * 0.75;
+      const w = new THREE.Mesh(wheel, tyre);
+      w.position.set(x, -1.35, z);
+      const f = new THREE.Mesh(fairing, white);
+      f.position.set(x, -1.3, z - 0.05);
+      for (const m of [leg, w, f]) { m.castShadow = true; gear.add(m); }
     }
     g.add(gear);
-    // propeller disc (spinning blur) and blades
+    // Propeller: two blades when idling, a translucent disc when spinning
     const prop = new THREE.Group();
-    prop.position.set(0, 0, -4.2);
-    const blade = new THREE.BoxGeometry(0.16, 1.9, 0.05);
+    prop.position.set(0, 0, -4.35);
+    const blade = new THREE.BoxGeometry(0.14, 1.85, 0.04);
     prop.add(new THREE.Mesh(blade, dark));
-    const disc = new THREE.Mesh(new THREE.CircleGeometry(0.98, 24), new THREE.MeshBasicMaterial({ color: 0x222222, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false }));
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(0.95, 32), new THREE.MeshBasicMaterial({ color: 0x30343a, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }));
     prop.add(disc);
     g.add(prop);
-    // model origin sits at the CG; sim position is at gear height above ground
-    g.userData = { prop, gear, elevator, rudder, aileronL, aileronR, hstab, vfin };
+    // Navigation lights: red left tip, green right tip, white strobe on the tail
+    const nav = (c, x, y, z) => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), new THREE.MeshBasicMaterial({ color: c })); m.position.set(x, y, z); g.add(m); return m; };
+    nav(0xff2020, -5.62, 0.98, -0.95); nav(0x20ff40, 5.62, 0.98, -0.95);
+    const strobe = nav(0xffffff, 0, 1.78, 4.55);
+    g.userData = { prop, gear, elevator, rudder, aileronL, aileronR, hstab, vfin, strobe };
     return g;
   }
 
@@ -503,15 +561,19 @@
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      // Filmic tone mapping keeps the bright sky and sunlit paint from clipping to flat white
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.05;
 
       const scene = (this.scene = new THREE.Scene());
-      const sky = new THREE.Color(0xa8cdee);
-      scene.background = sky;
-      scene.fog = new THREE.Fog(0xb7d3ec, 5000, 30000);
+      this.hazeColor = new THREE.Color(0xc3d5e4);
+      scene.background = this.hazeColor.clone();
+      // Exponential-squared haze: crisp nearby, distance fades into the horizon colour (aerial perspective)
+      scene.fog = new THREE.FogExp2(this.hazeColor.getHex(), 0.000062);
 
       this.camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.5, 60000);
-      scene.add(new THREE.HemisphereLight(0xcfe6ff, 0x5a6a3a, 0.9));
-      const sun = (this.sun = new THREE.DirectionalLight(0xfff3dc, 1.9));
+      scene.add(new THREE.HemisphereLight(0xcfe3f7, 0x56603c, 0.75));
+      const sun = (this.sun = new THREE.DirectionalLight(0xfff0d6, 2.6));
       sun.position.set(450, 650, -600);
       sun.castShadow = true;
       sun.shadow.mapSize.set(2048, 2048);
@@ -520,6 +582,15 @@
       sun.shadow.bias = -0.0006;
       scene.add(sun, sun.target);
       this.buildSky();
+      // Image-based lighting from the sky dome, so painted metal and glass pick up sky reflections
+      const pm = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.add(this.sky.clone());
+      const ground = new THREE.Mesh(new THREE.CircleGeometry(24000, 32), new THREE.MeshBasicMaterial({ color: 0x4f5c3a }));
+      ground.rotation.x = -Math.PI / 2; ground.position.y = -200;
+      envScene.add(ground);
+      scene.environment = pm.fromScene(envScene, 0.02).texture;
+      pm.dispose();
 
       buildTerrain(scene);
       this.papi = buildAirport(scene);
@@ -540,10 +611,10 @@
       // gradient dome that follows the camera
       const geo = new THREE.SphereGeometry(25000, 32, 16);
       const cols = [], pos = geo.attributes.position;
-      const c0 = new THREE.Color(0xb9d6f0), c1 = new THREE.Color(0x3d78c4), tmp = new THREE.Color();
+      const c0 = new THREE.Color(0xc3d5e4), c1 = new THREE.Color(0x3f74ba), tmp = new THREE.Color();
       for (let i = 0; i < pos.count; i++) {
         const t = clamp(pos.getY(i) / 25000, 0, 1);
-        tmp.copy(c0).lerp(c1, Math.pow(t, 0.55));
+        tmp.copy(c0).lerp(c1, Math.pow(t, 0.45));
         cols.push(tmp.r, tmp.g, tmp.b);
       }
       geo.setAttribute("color", new THREE.Float32BufferAttribute(cols, 3));
@@ -579,6 +650,8 @@
       this.propAngle += dt * (8 + 60 * state.throttle);
       ud.prop.rotation.z = this.propAngle;
       ud.prop.children[0].visible = state.throttle < 0.15;
+      this.strobeT = ((this.strobeT || 0) + dt) % 1.2;
+      ud.strobe.visible = this.strobeT < 0.06;
       plane.visible = this.cameraMode !== 1;
 
       // rings: next one orange, passed ones dim

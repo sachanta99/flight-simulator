@@ -68,13 +68,14 @@
     WAYPOINT_CAPTURE_SCALE: 1.15,
     // x, y, z, heading_deg, radius
     WAYPOINT_RINGS: [
+      // A wide, realistic circuit flown at ~90 kt with 25-30° banks; the last two sit on the 3° glideslope
       [0, 180, -3400, 0, 48],
-      [550, 320, -4500, 40, 48],
-      [1650, 420, -3900, 120, 48],
-      [2100, 450, -2000, 180, 48],
-      [1950, 430, 200, 195, 48],
-      [1300, 290, 4700, 200, 48],
-      [0, 200, 3400, 355, 48],
+      [700, 300, -5300, 40, 48],
+      [2400, 400, -5000, 125, 48],
+      [2700, 430, -2000, 180, 48],
+      [2500, 400, 1600, 190, 48],
+      [1500, 290, 4900, 245, 48],
+      [0, 205, 3600, 0, 48],
       [0, 118, 1900, 0, 48],
     ],
 
@@ -87,10 +88,12 @@
   // The Trainer: forgiving single-prop (Python aircraft.TRAINER)
   SF.TRAINER = {
     name: "Trainer",
-    AIRCRAFT_MASS: 1200, WING_AREA: 16.2, MAX_THRUST: 4600, THROTTLE_SLEW_RATE: 0.45,
+    AIRCRAFT_MASS: 1200, WING_AREA: 16.2, MAX_THRUST: 2900, THROTTLE_SLEW_RATE: 0.45,
+    // Propeller thrust falls off with airspeed: T = MAX_THRUST * (1 - PROP_THRUST_DECAY * TAS)
+    PROP_THRUST_DECAY: 0.0062,
     CL_0: 0.28, CL_ALPHA: 4.6, STALL_AOA_DEG: 18, POST_STALL_AOA_DEG: 30, POST_STALL_CL: 0.42,
     FLAP_CL_PER_DEG: 0.015, FLAP_CD_PER_DEG: 0.0018,
-    CD_0: 0.028, CD_GEAR: 0.022, CD_AIRBRAKE: 0.065, INDUCED_DRAG_K: 0.055, STALL_DRAG_COEFF: 0.78, CY_BETA: 0.55,
+    CD_0: 0.034, CD_GEAR: 0.022, CD_AIRBRAKE: 0.065, INDUCED_DRAG_K: 0.055, STALL_DRAG_COEFF: 0.78, CY_BETA: 0.55,
     REF_AIRSPEED_MPS: 45,
     PITCH_AUTHORITY: 1.85, PITCH_DAMPING: 3.2, AOA_PITCH_STABILITY: 5.2, STALL_NOSE_DROP_GAIN: 2.1,
     ROLL_AUTHORITY: 3.85, ROLL_DAMPING: 3.7, DIHEDRAL_STABILITY: 0.65,
@@ -395,7 +398,8 @@
       }
 
       // 5. Thrust and gravity
-      const thrust = scale(fwd, s.throttle * ac.MAX_THRUST * Math.pow(rho / C.AIR_DENSITY_SEA_LEVEL, 0.7));
+      const propFactor = Math.max(0.2, 1 - (ac.PROP_THRUST_DECAY || 0) * tas);
+      const thrust = scale(fwd, s.throttle * ac.MAX_THRUST * propFactor * Math.pow(rho / C.AIR_DENSITY_SEA_LEVEL, 0.7));
       let F = add(add(add(thrust, lift), add(drag, side)), [0, -ac.AIRCRAFT_MASS * C.GRAVITY, 0]);
 
       // 6. Ground contact
