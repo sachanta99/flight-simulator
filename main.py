@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import sys
 import time
+
+import numpy as np
 
 # Enable crisp Windows DPI scaling before creating SDL/Pygame windows
 if sys.platform == "win32":
@@ -16,10 +19,12 @@ if sys.platform == "win32":
 import pygame
 
 import config
+import world
+from aircraft import AIRCRAFT_TYPES
 from audio import FlightAudio
 from demo import DemoAutopilot
 from hud import HUDRenderer
-from physics import ControlInputs, FlightPhysics
+from physics import AircraftState, ControlInputs, FlightPhysics, quat_normalize
 from renderer import WorldRenderer
 
 
@@ -31,11 +36,36 @@ def _create_window(width: int, height: int) -> pygame.Surface:
     try:
         pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLEBUFFERS, 1)
         pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLESAMPLES, 4)
-        return pygame.display.set_mode((width, height), flags)
+        return _set_mode_vsync((width, height), flags)
     except pygame.error:
         pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLEBUFFERS, 0)
         pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLESAMPLES, 0)
-        return pygame.display.set_mode((width, height), flags)
+        return _set_mode_vsync((width, height), flags)
+
+
+def _set_mode_vsync(size: tuple[int, int], flags: int) -> pygame.Surface:
+    """Open the window synced to the monitor refresh (no tearing), falling back if unsupported."""
+    try:
+        return pygame.display.set_mode(size, flags, vsync=1)
+    except (pygame.error, TypeError):
+        return pygame.display.set_mode(size, flags)
+
+
+def _interpolated_state(prev_pos: np.ndarray, prev_quat: np.ndarray, st: AircraftState, alpha: float) -> AircraftState:
+    """Aircraft state blended between the last two physics steps for smooth rendering.
+
+    Physics runs at a fixed 60 Hz but the screen may refresh at 60, 75, 144 Hz or vary
+    frame to frame. Drawing the raw physics state makes motion stutter whenever a frame
+    gets zero or two physics steps; blending by the leftover time removes that judder.
+    """
+    if alpha >= 0.999:
+        return st
+    q0, q1 = prev_quat, st.quat
+    if float(np.dot(q0, q1)) < 0.0:
+        q1 = -q1
+    quat = quat_normalize(q0 + (q1 - q0) * alpha)
+    pos = prev_pos + (st.pos - prev_pos) * alpha
+    return dataclasses.replace(st, pos=pos, quat=quat)
 
 
 class FlightSimulatorApp:
@@ -61,12 +91,22 @@ class FlightSimulatorApp:
         self.running = True
         self.app_state = "menu"  # "menu" | "flying"
         self.paused = False
-        self.menu_selected = 0
+        self.menu_selected = 0  # rows: 0 free, 1 approach, 2 demo, 3 route, 4 aircraft
         self.invert_pitch = False
+        self.aircraft_idx = 0
+        self.route_idx = 0
 
         # Demo Flight: the autopilot flies the whole circuit; Space toggles 2x speed
         self.demo_active = False
+        self.flight_time = 0.0
         self.autopilot = DemoAutopilot()
+
+        # Previous physics state for render interpolation, and smoothed keyboard inputs
+        self._accumulator = 0.0
+        self._prev_pos = self.physics.state.pos.copy()
+        self._prev_quat = self.physics.state.quat.copy()
+        self._smooth = {"pitch": 0.0, "roll": 0.0, "yaw": 0.0}
+        self._last_input_t = time.perf_counter()
 
         # Frame-rate readout (F3)
         self.show_fps = False
@@ -88,28 +128,59 @@ class FlightSimulatorApp:
         except Exception:
             pass
 
+    def _sync_prev_state(self) -> None:
+        """After a reset, start interpolation from the new position instead of the old one."""
+        self._prev_pos = self.physics.state.pos.copy()
+        self._prev_quat = self.physics.state.quat.copy()
+        self._accumulator = 0.0
+
+    MENU_ROWS = 5
+
     def _begin_flight(self, demo: bool) -> None:
+        self._sync_prev_state()
+        self.flight_time = 0.0
         self.demo_active = demo
         if demo:
             self.autopilot.reset()
+        self.renderer.aircraft_model = self.physics.ac.model
         self.renderer.reset_camera(self.physics.state)
         self.app_state = "flying"
         self.paused = False
 
+    def _apply_aircraft(self, demo: bool = False) -> None:
+        # The demo autopilot is tuned for the trainer, so Demo Flight always uses it
+        self.physics.ac = AIRCRAFT_TYPES[0] if demo else AIRCRAFT_TYPES[self.aircraft_idx]
+
     def start_free_flight(self) -> None:
-        self.physics.reset_free_flight()  # also applies the Free Flight wind from config.py
+        self._apply_aircraft()
+        self.physics.start_free_flight()  # also applies the Free Flight wind from config.py
         self._begin_flight(demo=False)
 
     def start_final_approach(self) -> None:
+        self._apply_aircraft()
         self.physics.reset_final_approach()  # also applies the challenge crosswind
         self._begin_flight(demo=False)
 
     def start_demo_flight(self) -> None:
-        self.physics.reset_free_flight()
+        self._apply_aircraft(demo=True)
+        self.physics.start_free_flight()
         self._begin_flight(demo=True)
 
+    def start_route(self) -> None:
+        self._apply_aircraft()
+        self.physics.start_route(world.routes()[self.route_idx])
+        self._begin_flight(demo=False)
+
+    def _cycle_menu_value(self, row: int, step: int) -> None:
+        if row == 3:
+            self.route_idx = (self.route_idx + step) % len(world.routes())
+        elif row == 4:
+            self.aircraft_idx = (self.aircraft_idx + step) % len(AIRCRAFT_TYPES)
+
     def _start_menu_item(self, idx: int) -> None:
-        (self.start_free_flight, self.start_final_approach, self.start_demo_flight)[idx]()
+        if idx == 4:
+            idx = 0  # Enter on the aircraft row starts Free Flight with that aircraft
+        (self.start_free_flight, self.start_final_approach, self.start_demo_flight, self.start_route)[idx]()
 
     def _handle_ui_action(self, action: str | None) -> None:
         if not action:
@@ -120,10 +191,22 @@ class FlightSimulatorApp:
             self.start_final_approach()
         elif action == "start_demo":
             self.start_demo_flight()
+        elif action == "start_route":
+            self.start_route()
+        elif action == "route_prev":
+            self._cycle_menu_value(3, -1)
+        elif action == "route_next":
+            self._cycle_menu_value(3, 1)
+        elif action == "plane_prev":
+            self._cycle_menu_value(4, -1)
+        elif action == "plane_next":
+            self._cycle_menu_value(4, 1)
         elif action == "resume":
             self.paused = False
         elif action == "restart":
             self.physics.reset_current_mode()
+            self._sync_prev_state()
+            self.flight_time = 0.0
             if self.demo_active:
                 self.autopilot.reset()
             self.renderer.reset_camera(self.physics.state)
@@ -132,7 +215,7 @@ class FlightSimulatorApp:
             self.app_state = "menu"
             self.paused = False
             self.demo_active = False
-            self.physics.reset_free_flight()
+            self.physics.start_free_flight()
             self.renderer.reset_camera(self.physics.state)
         elif action == "wind_spd_dec":
             self.physics.wind_speed_kts = max(0.0, self.physics.wind_speed_kts - 2.0)
@@ -228,6 +311,8 @@ class FlightSimulatorApp:
             except Exception:
                 pass
 
+        pitch, roll, yaw = self._smooth_inputs(pitch, roll, yaw)
+
         return ControlInputs(
             pitch=pitch,
             roll=roll,
@@ -237,6 +322,27 @@ class FlightSimulatorApp:
             brakes=brakes,
             trim_delta=trim_delta,
         )
+
+    def _smooth_inputs(self, pitch: float, roll: float, yaw: float) -> tuple[float, float, float]:
+        """Ramp keyboard stick inputs instead of snapping between -1, 0 and +1.
+
+        A key press moves the virtual stick at KEY_RAMP_RATE per second (faster when
+        centring), which takes the jolt out of tapping keys. Analog joystick values ramp
+        too, but they are already smooth so the effect there is negligible.
+        """
+        now = time.perf_counter()
+        dt = min(0.1, now - self._last_input_t)
+        self._last_input_t = now
+        out = []
+        for name, target in (("pitch", pitch), ("roll", roll), ("yaw", yaw)):
+            cur = self._smooth[name]
+            centring = abs(target) < abs(cur) or target * cur < 0.0
+            rate = config.KEY_CENTER_RATE if centring else config.KEY_RAMP_RATE
+            step = rate * dt
+            cur += max(-step, min(step, target - cur))
+            self._smooth[name] = cur
+            out.append(cur)
+        return out[0], out[1], out[2]
 
     def _process_events(self) -> None:
         for ev in pygame.event.get():
@@ -293,10 +399,16 @@ class FlightSimulatorApp:
                         self.start_final_approach()
                     elif ev.key in (pygame.K_3, pygame.K_KP3):
                         self.start_demo_flight()
+                    elif ev.key in (pygame.K_4, pygame.K_KP4):
+                        self.start_route()
                     elif ev.key in (pygame.K_UP, pygame.K_w):
-                        self.menu_selected = (self.menu_selected - 1) % 3
+                        self.menu_selected = (self.menu_selected - 1) % self.MENU_ROWS
                     elif ev.key in (pygame.K_DOWN, pygame.K_s):
-                        self.menu_selected = (self.menu_selected + 1) % 3
+                        self.menu_selected = (self.menu_selected + 1) % self.MENU_ROWS
+                    elif ev.key in (pygame.K_LEFT, pygame.K_a):
+                        self._cycle_menu_value(self.menu_selected if self.menu_selected >= 3 else 4, -1)
+                    elif ev.key in (pygame.K_RIGHT, pygame.K_d):
+                        self._cycle_menu_value(self.menu_selected if self.menu_selected >= 3 else 4, 1)
                     elif ev.key in (pygame.K_RETURN, pygame.K_SPACE):
                         self._start_menu_item(self.menu_selected)
                     elif ev.key == pygame.K_ESCAPE:
@@ -346,8 +458,12 @@ class FlightSimulatorApp:
         pilot_controls = None if self.demo_active else self._read_controls()
         while self._accumulator >= config.PHYSICS_DT:
             controls = self.autopilot.compute_controls(self.physics) if self.demo_active else pilot_controls
+            self._prev_pos = self.physics.state.pos.copy()
+            self._prev_quat = self.physics.state.quat.copy()
             self.physics.step(config.PHYSICS_DT, controls)
             self._accumulator -= config.PHYSICS_DT
+            if not self.physics.state.crashed and self.physics.state.scorecard is None:
+                self.flight_time += config.PHYSICS_DT  # simulated seconds, shown on the HUD clock
 
     def run(self, bench_seconds: float = 0.0) -> None:
         """Main loop. With bench_seconds > 0, run a Demo Flight and print frame rates per view."""
@@ -356,7 +472,8 @@ class FlightSimulatorApp:
         fps_frames = 0
         fps_t0 = time.perf_counter()
         while self.running:
-            frame_dt = min(0.1, self.clock.tick(0 if bench else config.TARGET_FPS) / 1000.0)
+            # Vsync paces frames to the monitor; the cap only matters if vsync is unavailable
+            frame_dt = min(0.1, self.clock.tick(0 if bench else config.MAX_FPS) / 1000.0)
             self._process_events()
             if bench is not None:
                 bench.update()
@@ -386,12 +503,22 @@ class FlightSimulatorApp:
             )
 
             # Render 3D viewport
-            self.renderer.render(st, frame_dt)
+            if self.app_state == "flying" and not self.paused and not st.crashed:
+                alpha = max(0.0, min(1.0, self._accumulator / config.PHYSICS_DT))
+                render_state = _interpolated_state(self._prev_pos, self._prev_quat, st, alpha)
+            else:
+                render_state = st
+            self.renderer.render(render_state, frame_dt, self.physics.rings)
 
             # Render 2D overlay (Menu, Pause, Scorecard, or Flight HUD)
             mouse_pos = pygame.mouse.get_pos()
             if self.app_state == "menu":
-                self.hud.render_startup_menu(self.menu_selected, mouse_pos)
+                self.hud.render_startup_menu(
+                    self.menu_selected,
+                    mouse_pos,
+                    route=world.routes()[self.route_idx],
+                    aircraft=AIRCRAFT_TYPES[self.aircraft_idx],
+                )
             else:
                 self.hud.render_flight_hud(
                     st,
@@ -400,6 +527,10 @@ class FlightSimulatorApp:
                     self.physics.auto_coordination,
                     self.renderer.camera_mode_name,
                     demo_status=self.autopilot.status if self.demo_active else None,
+                    rings=self.physics.rings,
+                    route=self.physics.route,
+                    aircraft_name=self.physics.ac.name,
+                    flight_time=self.flight_time,
                 )
                 if st.scorecard is not None:
                     self.hud.render_scorecard(st, mouse_pos)
@@ -478,7 +609,12 @@ def main() -> None:
     bench = 0.0
     if "--bench" in sys.argv:
         bench = 6.0
+        for arg in sys.argv:
+            if arg.startswith("--bench-seconds="):
+                bench = float(arg.split("=", 1)[1])
     app = FlightSimulatorApp()
+    if "--demo" in sys.argv and not bench:
+        app.start_demo_flight()  # `python main.py --demo` opens straight into Demo Flight
     app.run(bench_seconds=bench)
 
 

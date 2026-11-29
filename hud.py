@@ -57,6 +57,7 @@ from OpenGL.GL import (
 )
 
 import config
+import world
 from physics import AircraftState, quat_to_matrix
 
 if TYPE_CHECKING:
@@ -78,7 +79,7 @@ class UIButton:
 class BitmapFontAtlas:
     """Pre-rendered OpenGL texture atlas for crisp Consolas text at any DPI."""
 
-    CHARS = "".join(chr(c) for c in range(32, 127)) + "°•—"
+    CHARS = "".join(chr(c) for c in range(32, 127)) + "°•—→"
 
     def __init__(self, px_size: int, bold: bool = True) -> None:
         self.px_size = px_size
@@ -316,8 +317,14 @@ class HUDRenderer:
         auto_coord: bool,
         cam_name: str,
         demo_status: "Optional[DemoStatus]" = None,
+        rings=None,
+        route=None,
+        aircraft_name: str = "",
+        flight_time: float | None = None,
     ) -> None:
         """Draw the full primary flight display HUD."""
+        if rings is None:
+            rings = config.WAYPOINT_RINGS
         sc = self.sc
         cx = self.width * 0.5
         cy = self.height * 0.5
@@ -520,7 +527,7 @@ class HUDRenderer:
         self._draw_text_centered("md", f"{int(round(state.ias_kts)):03d}", spd_x + (tape_w - 6 * sc) * 0.5, cy, spd_col)
 
         # AoA & Stall speed readout below speed tape
-        aoa_col = alert if abs(state.aoa_deg) >= config.STALL_AOA_DEG * 0.86 else col
+        aoa_col = alert if abs(state.aoa_deg) >= state.stall_aoa_deg * 0.86 else col
         self.fonts["xs"].draw(f"AOA {state.aoa_deg:+4.1f}°", spd_x, tape_top + tape_h + 8 * sc, aoa_col)
         self.fonts["xs"].draw(f"VS  {state.stall_speed_kts:4.0f} KT", spd_x, tape_top + tape_h + 24 * sc, warn)
 
@@ -660,15 +667,42 @@ class HUDRenderer:
         info_y = self.height - info_h - pad
         self._fill_rect(info_x, info_y, info_w, info_h, (6, 14, 12), 0.55)
         self._stroke_rect(info_x, info_y, info_w, info_h, dim, lw=1.2)
-        self.fonts["xs"].draw(f"CAM [C]: {cam_name.upper()}", info_x + 10 * sc, info_y + 8 * sc, col)
+        self.fonts["xs"].draw(f"CAM [C]: {cam_name.upper()}   {aircraft_name.upper()}", info_x + 10 * sc, info_y + 8 * sc, col)
         self.fonts["xs"].draw(
-            f"WAYPOINTS: {len(state.waypoints_passed)}/{len(config.WAYPOINT_RINGS)}   GS: {state.ground_speed_kts:3.0f} KT",
+            f"WAYPOINTS: {len(state.waypoints_passed)}/{len(rings)}   GS: {state.ground_speed_kts:3.0f} KT",
             info_x + 10 * sc,
             info_y + 26 * sc,
             col,
         )
         hint = "[ESC] PAUSE  [R] RESTART  [SPACE] 2X" if demo_status else "[ESC] SETTINGS  [R] RESET  [T] AUTO-TRIM"
         self.fonts["xs"].draw(hint, info_x + 10 * sc, info_y + 44 * sc, dim)
+
+        # ------------------------------------------------------------------
+        # 7b. Navigation: bearing/distance to the next ring and to the destination
+        # ------------------------------------------------------------------
+        next_idx = next((i for i in range(len(rings)) if i not in state.waypoints_passed), None)
+        nav_lines = []
+        if next_idx is not None:
+            wx, wy, wz, _wh, _wr = rings[next_idx]
+            d_nm = math.hypot(wx - state.pos[0], wz - state.pos[2]) / config.NM_TO_METERS
+            brg = math.degrees(math.atan2(wx - state.pos[0], -(wz - state.pos[2]))) % 360.0
+            alt_ft = wy * config.METERS_TO_FEET
+            nav_lines.append((f"RING {next_idx + 1}: {brg:03.0f}°  {d_nm:4.1f} NM  {alt_ft:5.0f} FT", warn))
+        if route is not None:
+            dest = world.airport_by_code(route.dest)
+            d_nm = math.hypot(dest.x - state.pos[0], dest.z - state.pos[2]) / config.NM_TO_METERS
+            brg = math.degrees(math.atan2(dest.x - state.pos[0], -(dest.z - state.pos[2]))) % 360.0
+            nav_lines.append((f"DEST {dest.code}: {brg:03.0f}°  {d_nm:4.1f} NM  RWY 36", col))
+            nav_lines.insert(0, (route.name.upper(), dim))
+        if nav_lines:
+            nw = 300 * sc
+            nh = (10 + 18 * len(nav_lines)) * sc
+            nx = self.width - nw - pad
+            ny = 16 * sc
+            self._fill_rect(nx, ny, nw, nh, (6, 14, 12), 0.55)
+            self._stroke_rect(nx, ny, nw, nh, dim, lw=1.2)
+            for k, (txt, c) in enumerate(nav_lines):
+                self.fonts["xs"].draw(txt, nx + 10 * sc, ny + (6 + 18 * k) * sc, c)
 
         # ------------------------------------------------------------------
         # 8. Demo Flight banner (autopilot phase and what it's doing)
@@ -685,6 +719,15 @@ class HUDRenderer:
             self._draw_text_centered("sm", f"DEMO FLIGHT • {demo_status.phase}{speed}", cx, by + 14 * sc, (150, 230, 255))
             self._draw_text_centered("xs", demo_status.detail, cx, by + 33 * sc, (205, 235, 245))
 
+        # ------------------------------------------------------------------
+        # 9. Flight clock (time since takeoff roll / reset), for pointing at moments in a recording
+        # ------------------------------------------------------------------
+        if flight_time is not None:
+            mins, secs = divmod(flight_time, 60.0)
+            self._fill_rect(8 * sc, 38 * sc, 128 * sc, 30 * sc, (6, 14, 12), 0.7)
+            self._stroke_rect(8 * sc, 38 * sc, 128 * sc, 30 * sc, config.HUD_COLOR, lw=1.2)
+            self.fonts["sm"].draw(f"T+ {int(mins):02d}:{secs:04.1f}", 16 * sc, 44 * sc, (255, 255, 255))
+
         self._end_2d()
 
     def render_fps(self, fps: float) -> None:
@@ -696,98 +739,90 @@ class HUDRenderer:
         self.fonts["xs"].draw(f"{fps:5.1f} FPS", 14 * sc, 13 * sc, col)
         self._end_2d()
 
-    def render_startup_menu(self, selected_idx: int, mouse_pos: tuple[int, int]) -> None:
-        """Render the startup mode-selection menu over the live 3D airport scene."""
+    def render_startup_menu(self, selected_idx: int, mouse_pos: tuple[int, int], route=None, aircraft=None) -> None:
+        """Mode selection, city route and aircraft pickers over the live 3D airport scene."""
         self.buttons.clear()
         sc = self.sc
         cx = self.width * 0.5
         cy = self.height * 0.5
         col = config.HUD_COLOR
         dim = config.HUD_DIM_COLOR
+        cyan = (120, 220, 255)
+        warn = config.HUD_WARN_COLOR
 
         self._begin_2d()
-        self._fill_rect(0, 0, self.width, self.height, (4, 10, 14), 0.62)
+        self._fill_rect(0, 0, self.width, self.height, (4, 10, 14), 0.55)
 
-        pw = min(self.width - 40 * sc, 720 * sc)
-        ph = min(self.height - 40 * sc, 560 * sc)
+        pw = min(self.width - 40 * sc, 760 * sc)
+        ph = min(self.height - 24 * sc, 570 * sc)
         px = cx - pw * 0.5
         py = cy - ph * 0.5
-
         self._fill_rect(px, py, pw, ph, (8, 18, 18), 0.88)
         self._stroke_rect(px, py, pw, ph, col, lw=2.0)
 
-        self._draw_text_centered("lg", "SKYLINE 3D FLIGHT SIMULATOR", cx, py + 44 * sc, col)
-        self._draw_text_centered("xs", "6-DOF AERODYNAMICS  •  PROCEDURAL 3D WORLD  •  VECTOR HUD", cx, py + 76 * sc, dim)
+        self._draw_text_centered("lg", "SKYLINE 3D FLIGHT SIMULATOR", cx, py + 36 * sc, col)
+        self._draw_text_centered("xs", "6-DOF AERODYNAMICS • 4 CITIES • VECTOR HUD", cx, py + 64 * sc, dim)
 
         bw = pw - 80 * sc
-        bh = 46 * sc
+        bh = 40 * sc
         bx = cx - bw * 0.5
+        y = py + 84 * sc
+        gap = 62 * sc
 
-        self._draw_button(
-            "start_free",
-            bx,
-            py + 106 * sc,
-            bw,
-            bh,
-            "1. FREE FLIGHT (RUNWAY TAKEOFF)",
-            mouse_pos,
-            selected=(selected_idx == 0),
-        )
         if config.DEFAULT_WIND_SPEED_KTS < 0.5:
             free_wind = "Calm wind"
         else:
             free_wind = f"Wind {int(round(config.DEFAULT_WIND_DIR_DEG)) % 360:03d}° at {config.DEFAULT_WIND_SPEED_KTS:.0f} kt"
-        self._draw_text_centered("xs", f"Runway 36 threshold • {free_wind} • Explore mountains & waypoint rings", cx, py + 160 * sc, (200, 225, 210))
+        rows = [
+            ("start_free", "1. FREE FLIGHT (RUNWAY TAKEOFF)", f"Skyline Field • {free_wind} • 8-ring practice circuit", col, (200, 225, 210)),
+            ("start_approach", "2. FINAL APPROACH CHALLENGE",
+             f"{config.APPROACH_DISTANCE_NM:.0f} NM out at {config.APPROACH_ALT_FT:,.0f} ft • {config.APPROACH_WIND_SPEED_KTS:.0f} kt wind from "
+             f"{int(round(config.APPROACH_WIND_DIR_DEG)) % 360:03d}° • 3° PAPI glideslope", warn, (235, 215, 175)),
+            ("start_demo", "3. DEMO FLIGHT (AUTOPILOT)", "Watch a takeoff, 8-ring circuit and landing • Space for 2x speed", cyan, (190, 225, 240)),
+        ]
+        for i, (act, label, sub, acc, subcol) in enumerate(rows):
+            self._draw_button(act, bx, y, bw, bh, label, mouse_pos, accent=acc, selected=(selected_idx == i))
+            self._draw_text_centered("xs", sub, cx, y + bh + 9 * sc, subcol)
+            y += gap
 
-        self._draw_button(
-            "start_approach",
-            bx,
-            py + 178 * sc,
-            bw,
-            bh,
-            "2. FINAL APPROACH CHALLENGE",
-            mouse_pos,
-            accent=config.HUD_WARN_COLOR,
-            selected=(selected_idx == 1),
-        )
-        self._draw_text_centered(
-            "xs",
-            f"{config.APPROACH_DISTANCE_NM:.0f} NM out at {config.APPROACH_ALT_FT:,.0f} ft • "
-            f"{config.APPROACH_WIND_SPEED_KTS:.0f} kt wind from {int(round(config.APPROACH_WIND_DIR_DEG)) % 360:03d}° • Follow 3° PAPI glideslope",
-            cx,
-            py + 232 * sc,
-            (235, 215, 175),
-        )
+        # Route picker: [<] 4. CITY ROUTE: name [>]
+        arrow_w = 44 * sc
+        rname = route.name.upper() if route is not None else ""
+        self._draw_button("route_prev", bx, y, arrow_w, bh, "<", mouse_pos, accent=(255, 170, 90))
+        self._draw_button("start_route", bx + arrow_w + 8 * sc, y, bw - 2 * (arrow_w + 8 * sc), bh, f"4. ROUTE: {rname}", mouse_pos,
+                          accent=(255, 170, 90), selected=(selected_idx == 3))
+        self._draw_button("route_next", bx + bw - arrow_w, y, arrow_w, bh, ">", mouse_pos, accent=(255, 170, 90))
+        if route is not None:
+            o = world.airport_by_code(route.origin)
+            d = world.airport_by_code(route.dest)
+            self._draw_text_centered("xs", f"{o.name} → {d.name} • {route.distance_nm:.0f} NM • {len(route.rings)} rings • land on runway 36",
+                                     cx, y + bh + 9 * sc, (240, 210, 180))
+        y += gap
 
-        self._draw_button(
-            "start_demo",
-            bx,
-            py + 250 * sc,
-            bw,
-            bh,
-            "3. DEMO FLIGHT (AUTOPILOT)",
-            mouse_pos,
-            accent=(120, 220, 255),
-            selected=(selected_idx == 2),
-        )
-        self._draw_text_centered("xs", "Watch a full takeoff, 8-ring circuit and landing • Space for 2x speed", cx, py + 304 * sc, (190, 225, 240))
+        # Aircraft picker
+        aname = aircraft.name.upper() if aircraft is not None else ""
+        self._draw_button("plane_prev", bx, y, arrow_w, bh, "<", mouse_pos, accent=col)
+        self._draw_button("start_free", bx + arrow_w + 8 * sc, y, bw - 2 * (arrow_w + 8 * sc), bh, f"AIRCRAFT: {aname}", mouse_pos,
+                          accent=col, selected=(selected_idx == 4))
+        self._draw_button("plane_next", bx + bw - arrow_w, y, arrow_w, bh, ">", mouse_pos, accent=col)
+        if aircraft is not None:
+            self._draw_text_centered("xs", aircraft.description, cx, y + bh + 9 * sc, (200, 225, 210))
+        y += gap
 
         # Controls summary box
-        ctrl_y = py + 326 * sc
-        self._fill_rect(bx, ctrl_y, bw, 154 * sc, (5, 12, 12), 0.72)
-        self._stroke_rect(bx, ctrl_y, bw, 154 * sc, dim, lw=1.2)
-        self._draw_text_centered("sm", "FLIGHT CONTROLS", cx, ctrl_y + 18 * sc, col)
-
+        ctrl_h = 108 * sc
+        self._fill_rect(bx, y, bw, ctrl_h, (5, 12, 12), 0.72)
+        self._stroke_rect(bx, y, bw, ctrl_h, dim, lw=1.2)
         lines = [
-            "W / Down : Pitch Down     S / Up : Pitch Up       A/D or L/R : Roll",
-            "Q / E    : Yaw Rudder     Shift / Ctrl : Throttle  G : Gear  F : Flaps",
-            "[ / ]    : Trim Down/Up   T : Auto-Trim   B : Brakes   C : Camera",
-            "R : Reset   Esc : Pause   F3 : FPS   Joystick/gamepad supported",
+            "W/S or Up/Down : Pitch     A/D or Left/Right : Roll     Q/E : Rudder",
+            "Shift/Ctrl : Throttle   [ / ] : Trim   T : Auto-trim   G : Gear   F : Flaps",
+            "B : Brakes   C : Camera   R : Restart   Esc : Pause   F3 : FPS",
+            "Joystick/gamepad supported • Fly through the orange ring next",
         ]
         for i, line in enumerate(lines):
-            self._draw_text_centered("xs", line, cx, ctrl_y + (46 + i * 24) * sc, (205, 235, 215))
+            self._draw_text_centered("xs", line, cx, y + (18 + i * 23) * sc, (205, 235, 215))
 
-        self._draw_text_centered("xs", "Click a mode or press [1] / [2] / [3] / [ENTER] to fly", cx, py + ph - 22 * sc, dim)
+        self._draw_text_centered("xs", "Up/Down choose • Left/Right change route or aircraft • Enter or 1-4 to fly", cx, py + ph - 18 * sc, dim)
         self._end_2d()
 
     def render_pause_overlay(

@@ -6,7 +6,13 @@ import math
 from dataclasses import dataclass
 
 import config
+import world
 from physics import AircraftState, ControlInputs, FlightPhysics
+
+
+VS_SLEW_FPM_S = 700.0  # how fast the commanded vertical speed may change
+PITCH_SLEW_DEG_S = 3.0  # how fast the commanded pitch attitude may change
+THROTTLE_SLEW_PER_S = 0.35  # how fast the autothrottle may move the lever
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -36,6 +42,13 @@ class DemoAutopilot:
         self._circuit_timer = 0.0
         self._vs_integral = 0.0
         self._established = False
+        self._smooth_reset()
+
+    def _smooth_reset(self) -> None:
+        # Rate-limited commands so phase changes blend in instead of jerking the aircraft
+        self._vs_cmd: float | None = None
+        self._pitch_cmd: float | None = None
+        self._thr_cmd: float | None = None
 
     def reset(self, phase: str = "TAKEOFF_ROLL") -> None:
         self.phase = phase
@@ -43,6 +56,7 @@ class DemoAutopilot:
         self._circuit_timer = 0.0
         self._vs_integral = 0.0
         self._established = False
+        self._smooth_reset()
         self.status = DemoStatus(
             phase="TAKEOFF ROLL",
             detail="Full power on Runway 36",
@@ -57,6 +71,12 @@ class DemoAutopilot:
 
     def compute_controls(self, physics: FlightPhysics) -> ControlInputs:
         s: AircraftState = physics.state
+        rings = physics.rings
+        n_rings = len(rings)
+        origin = physics.start_airport
+        dest = world.airport_by_code(physics.route.dest) if physics.route is not None else origin
+        # Speeds below are tuned for the trainer; scale them for faster or slower aircraft
+        k = physics.ac.APPROACH_INITIAL_SPEED_KTS / 82.0
 
         if s.crashed or s.scorecard is not None:
             self.status.phase = "COMPLETE"
@@ -65,17 +85,17 @@ class DemoAutopilot:
 
         # --- Phase Transitions ---
         if self.phase == "TAKEOFF_ROLL":
-            if s.ias_kts >= 60.0:
+            if s.ias_kts >= 60.0 * k:
                 self.phase = "CLIMB_OUT"
         elif self.phase == "CLIMB_OUT":
             if s.agl_ft >= 110.0 and s.gear_down:
                 physics.toggle_gear()
-            if s.altitude_ft >= 420.0 or s.pos[2] <= -2200.0:
+            if s.altitude_ft >= 420.0 or s.pos[2] - origin.z <= -2200.0:
                 self.phase = "WAYPOINT_CIRCUIT"
                 self.waypoint_idx = 0
         elif self.phase == "WAYPOINT_CIRCUIT":
             self._circuit_timer += config.PHYSICS_DT
-            if self.waypoint_idx < len(config.WAYPOINT_RINGS):
+            if self.waypoint_idx < n_rings:
                 if self.waypoint_idx in s.waypoints_passed:
                     self.waypoint_idx += 1
                     self._circuit_timer = 0.0
@@ -83,14 +103,14 @@ class DemoAutopilot:
                     # Safety net: never circle forever chasing one ring
                     self.waypoint_idx += 1
                     self._circuit_timer = 0.0
-            if self.waypoint_idx >= len(config.WAYPOINT_RINGS):
+            if self.waypoint_idx >= n_rings:
                 self.phase = "FINAL_APPROACH"
         elif self.phase == "FINAL_APPROACH":
             if not s.gear_down:
                 physics.toggle_gear()
             if s.flaps_idx != 2:
                 s.flaps_idx = 2  # 30 deg landing flaps
-            if s.agl_ft <= 55.0 and s.pos[2] <= 60.0:
+            if s.agl_ft <= 55.0 and s.pos[2] - dest.z <= 60.0:
                 self.phase = "FLARE"
         elif self.phase == "FLARE":
             if s.on_ground:
@@ -99,8 +119,8 @@ class DemoAutopilot:
         # --- Guidance & Control Laws per Phase ---
         if self.phase == "TAKEOFF_ROLL":
             self.status.phase = "TAKEOFF ROLL"
-            self.status.detail = f"Runway 36 • Rotating at 60 kt ({s.ias_kts:.0f} kt)"
-            yaw_cmd = self._runway_centerline_yaw(s)
+            self.status.detail = f"Runway 36 • Rotating at {60 * k:.0f} kt ({s.ias_kts:.0f} kt)"
+            yaw_cmd = self._runway_centerline_yaw(s, origin.x)
             return ControlInputs(
                 pitch=0.0,
                 roll=self._roll_hold(s, 0.0),
@@ -121,21 +141,21 @@ class DemoAutopilot:
             )
 
         if self.phase == "WAYPOINT_CIRCUIT":
-            idx = min(self.waypoint_idx, len(config.WAYPOINT_RINGS) - 1)
-            wx, wy, wz, wh, _wrad = config.WAYPOINT_RINGS[idx]
-            self.status.phase = f"CIRCUIT (RING {idx + 1}/{len(config.WAYPOINT_RINGS)})"
+            idx = min(self.waypoint_idx, n_rings - 1)
+            wx, wy, wz, wh, _wrad = rings[idx]
+            self.status.phase = f"{'ROUTE' if physics.route else 'CIRCUIT'} (RING {idx + 1}/{n_rings})"
             self.status.detail = f"Flying through ring {idx + 1} • {s.ias_kts:.0f} kt"
             self.status.waypoint_target = idx
 
             # Slow down and configure on the two glideslope rings before final
-            if idx >= 6:
-                target_kts = 80.0
+            if idx >= n_rings - 2:
+                target_kts = 80.0 * k
                 if s.flaps_idx != 1:
                     s.flaps_idx = 1
                 if not s.gear_down:
                     physics.toggle_gear()
             else:
-                target_kts = 96.0
+                target_kts = 96.0 * k
 
             # Lateral: aim at a point on the ring's axis ahead of the ring so the
             # aircraft lines up with the ring's heading and passes through its centre.
@@ -175,8 +195,8 @@ class DemoAutopilot:
             if s.flaps_idx != 2:
                 s.flaps_idx = 2  # 30 deg landing flaps
 
-            x = float(s.pos[0])
-            z = float(s.pos[2])
+            x = float(s.pos[0]) - dest.x  # runway-local coordinates
+            z = float(s.pos[2]) - dest.z
             # The glideslope aims short of the ideal touchdown point because the flare floats
             dist_to_aim = z - (config.IDEAL_TOUCHDOWN_Z + 200.0)  # metres along the extended centreline
             hdg_off = _wrap_angle_deg(s.heading_deg)
@@ -202,7 +222,7 @@ class DemoAutopilot:
                     pitch=self._vs_hold(s, desired_vs, min_pitch=-8.0, max_pitch=12.0),
                     roll=self._bank_for_heading(s, self._crab_corrected(s, target_hdg), max_bank=30.0),
                     yaw=0.0,
-                    throttle_direct=self._autothrottle(s, 85.0),
+                    throttle_direct=self._autothrottle(s, 85.0 * k),
                     brakes=False,
                 )
 
@@ -225,7 +245,7 @@ class DemoAutopilot:
                 pitch=self._vs_hold(s, desired_vs, min_pitch=-8.0, max_pitch=9.0),
                 roll=self._bank_for_heading(s, desired_hdg, max_bank=15.0),
                 yaw=0.0,
-                throttle_direct=self._autothrottle(s, 70.0),
+                throttle_direct=self._autothrottle(s, 70.0 * k),
                 brakes=False,
             )
 
@@ -238,7 +258,7 @@ class DemoAutopilot:
             vs_err = target_vs - s.vs_fpm
             flare_pitch = _clamp(s.pitch_deg + vs_err * 0.02, 1.5, 9.0)
             # Keep tracking the centreline in the crosswind; take the crab out just before touchdown
-            x = float(s.pos[0])
+            x = float(s.pos[0]) - dest.x
             hdg_off = _wrap_angle_deg(s.heading_deg)
             vx_des = _clamp(-x * 0.12, -3.0, 3.0)
             desired_hdg = _clamp(hdg_off + _clamp((vx_des - float(s.vel[0])) * 2.5, -10.0, 10.0), -25.0, 25.0)
@@ -246,8 +266,8 @@ class DemoAutopilot:
             return ControlInputs(
                 pitch=_clamp((flare_pitch - s.pitch_deg) * 0.35 - float(s.ang_vel[1]) * 0.6 + 0.15, -1.0, 1.0),
                 roll=self._roll_hold(s, 0.0) if decrab else self._bank_for_heading(s, desired_hdg, max_bank=8.0),
-                yaw=self._runway_centerline_yaw(s) if decrab else 0.0,
-                throttle_direct=0.0 if agl < 12.0 else self._autothrottle(s, 64.0),
+                yaw=self._runway_centerline_yaw(s, dest.x) if decrab else 0.0,
+                throttle_direct=0.0 if agl < 12.0 else self._autothrottle(s, 64.0 * k),
                 brakes=False,
             )
 
@@ -257,7 +277,7 @@ class DemoAutopilot:
         return ControlInputs(
             pitch=self._pitch_hold(s, 0.0),
             roll=self._roll_hold(s, 0.0),
-            yaw=self._runway_centerline_yaw(s),
+            yaw=self._runway_centerline_yaw(s, dest.x),
             throttle_direct=0.0,
             brakes=True,
         )
@@ -287,20 +307,32 @@ class DemoAutopilot:
         return _clamp(err * 0.14 - float(s.ang_vel[1]) * 0.50, -1.0, 1.0)
 
     def _vs_hold(self, s: AircraftState, target_vs_fpm: float, min_pitch: float, max_pitch: float) -> float:
+        dt = config.PHYSICS_DT
+        if self._vs_cmd is None:
+            # Bumpless hand-over: start from what the aircraft is doing now
+            self._vs_cmd, self._pitch_cmd = s.vs_fpm, s.pitch_deg
+            self._vs_integral = _clamp(s.pitch_deg - 2.0, -6.0, 6.0)
+        self._vs_cmd += _clamp(target_vs_fpm - self._vs_cmd, -VS_SLEW_FPM_S * dt, VS_SLEW_FPM_S * dt)
+        target_vs_fpm = self._vs_cmd
         vs_err = target_vs_fpm - s.vs_fpm
         # PI control on vertical speed: the integral removes the steady-state error that a
         # proportional-only loop leaves when the aircraft's pitch stability fights the stick.
         self._vs_integral = _clamp(self._vs_integral + vs_err * 0.0022 * config.PHYSICS_DT, -6.0, 6.0)
         target_pitch = _clamp(2.0 + vs_err * 0.011 + self._vs_integral, min_pitch, max_pitch)
-        return self._pitch_hold(s, target_pitch)
+        self._pitch_cmd += _clamp(target_pitch - self._pitch_cmd, -PITCH_SLEW_DEG_S * dt, PITCH_SLEW_DEG_S * dt)
+        return self._pitch_hold(s, self._pitch_cmd)
 
-    @staticmethod
-    def _autothrottle(s: AircraftState, target_ias_kts: float) -> float:
+    def _autothrottle(self, s: AircraftState, target_ias_kts: float) -> float:
         err = target_ias_kts - s.ias_kts
-        return _clamp(0.40 + err * 0.038, 0.0, 1.0)
+        want = _clamp(0.40 + err * 0.038, 0.0, 1.0)
+        if self._thr_cmd is None:
+            self._thr_cmd = s.throttle
+        step = THROTTLE_SLEW_PER_S * config.PHYSICS_DT
+        self._thr_cmd += _clamp(want - self._thr_cmd, -step, step)
+        return self._thr_cmd
 
     @staticmethod
-    def _runway_centerline_yaw(s: AircraftState) -> float:
-        target_hdg = _clamp(-float(s.pos[0]) * 1.1, -12.0, 12.0)
+    def _runway_centerline_yaw(s: AircraftState, runway_x: float = 0.0) -> float:
+        target_hdg = _clamp(-(float(s.pos[0]) - runway_x) * 1.1, -12.0, 12.0)
         hdg_err = _wrap_angle_deg(target_hdg - s.heading_deg)
         return _clamp(hdg_err * 0.14 - float(s.ang_vel[2]) * 0.35, -1.0, 1.0)
