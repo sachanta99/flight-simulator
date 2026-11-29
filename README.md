@@ -2,6 +2,19 @@
 
 A Windows desktop flight simulator in Python. It uses `pygame-ce` for the window, input, HUD and audio, `PyOpenGL` for 3D, and `numpy` for the physics. Every model, texture and sound is generated in code, so there are no asset files.
 
+![Jet approaching Harbor City](docs/images/harbor-city-jet.jpg)
+
+## Features
+
+- **6-DOF flight model** with lift, drag, stall and post-stall behaviour, flaps, gear drag, airbrake, pitch trim and wind, stepped at a fixed 60 Hz and interpolated for smooth rendering.
+- **Three aircraft:** a forgiving Trainer, a twitchy Aerobatic plane and a fast twin-engine Jet, each with its own model and handling.
+- **Four cities with airports** (Skyline, Harbor City, Ridgeview, Mesa Junction), with buildings, street grids, moving cars and people, lakes, hills, mountains and desert mesas.
+- **Six city-to-city routes** marked by rings, plus an eight-ring practice circuit at the home airport.
+- **Demo Flight autopilot** that takes off, flies the circuit and lands on its own.
+- **Vector HUD** with speed and altitude tapes, pitch ladder, heading tape, navigation box, trim indicator, a flight clock and a landing scorecard.
+- **Synthesised audio:** engine, wind, stall horn and touchdown sounds.
+- **Joystick and gamepad support.**
+
 ## Run it (Windows 10/11, Python 3.11+)
 
 First time, from this folder in PowerShell or Command Prompt:
@@ -17,6 +30,23 @@ After that, one line launches the game:
 ```
 
 Add `--demo` to open straight into Demo Flight.
+
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Main menu](docs/images/menu.jpg) | ![Ready for takeoff at Skyline Field](docs/images/free-flight-runway.jpg) |
+| Main menu: pick a mode, a city route and an aircraft | Lined up on Runway 36 at Skyline Field |
+| ![Demo Flight takeoff](docs/images/demo-takeoff.jpg) | ![Demo Flight in the circuit](docs/images/demo-circuit.jpg) |
+| Demo Flight lifting off | Banking through ring 3 of the practice circuit |
+| ![Final approach](docs/images/demo-final-approach.jpg) | ![Landing scorecard](docs/images/scorecard.jpg) |
+| Final approach on the 3° PAPI glideslope, flaps 30° | Landing scorecard after a full stop |
+| ![Skyline town](docs/images/skyline-town.jpg) | ![Cockpit view over Harbor City](docs/images/cockpit-view.jpg) |
+| Skyline town from the circuit | Cockpit view of the Jet over Harbor City |
+| ![Ridgeview valley](docs/images/ridgeview-valley.jpg) | ![Mesa Junction](docs/images/mesa-junction.jpg) |
+| Ridgeview, a mountain town in a valley | Mesa Junction's desert and mesas |
+
+The screenshots in `docs/images` are rendered by the game itself.
 
 ## Modes
 
@@ -50,6 +80,9 @@ Four cities, each with its own airport: Skyline (home), Harbor City (a downtown 
 | R | Restart the current mode |
 | Esc | Pause and settings (wind, auto-coordination, invert pitch, audio) |
 | F3 | Frame-rate readout |
+| Space | 2x speed in Demo Flight |
+
+The clock in the top-left corner (`T+ mm:ss.s`) shows the time since the flight started, which makes it easy to point at a moment in a screen recording. It resets with R and stops when you land or crash.
 
 Joysticks and gamepads are picked up automatically. The stick controls pitch and roll, the twist or third axis is rudder, the fourth axis is throttle, and the hat switch trims.
 
