@@ -31,6 +31,10 @@ After that, one line launches the game:
 
 Add `--demo` to open straight into Demo Flight.
 
+## Play in the browser (OpenGame)
+
+`opengame/skyline-flight/` is a browser version written in JavaScript and Three.js, packaged as an [OpenGame](https://github.com/nexu-io/opengame) game folder. Double-click its `index.html` to play. This first stage has the Trainer, Skyline Field, Free Flight, the Final Approach Challenge, Demo Flight and the full HUD. See [its README](opengame/skyline-flight/README.md).
+
 ## Screenshots
 
 | | |
