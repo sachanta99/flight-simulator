@@ -109,3 +109,11 @@ All aerodynamic coefficients, mass, thrust, stall angles, trim, wind, runway and
 | `aircraft.py` | The three flyable aircraft and their handling |
 | `meshes.py` | Vectorised geometry for buildings, trees, clouds, cars, people and airframes |
 | `config.py` | Every tunable constant |
+
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
