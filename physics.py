@@ -9,57 +9,13 @@ from typing import Optional
 import numpy as np
 
 import config
+import world
+from aircraft import TRAINER, AircraftType
+from world import terrain_height  # noqa: F401  (re-exported for the renderer)
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
     return lo if val < lo else (hi if val > hi else val)
-
-
-def terrain_height(x, z):
-    """Return procedural terrain elevation (meters MSL) at world coordinates (x, z).
-
-    Supports both scalar floats and NumPy arrays for vectorized mesh generation.
-    The airport basin around the runway is flat at Y = 0.0 m.
-    """
-    is_scalar = np.isscalar(x) and np.isscalar(z)
-    xa = np.asarray(x, dtype=np.float64)
-    za = np.asarray(z, dtype=np.float64)
-
-    # Distance outside the flat airport plateau rectangle
-    dx = np.maximum(0.0, np.abs(xa) - config.AIRPORT_FLAT_HALF_X)
-    dz_min = np.maximum(0.0, config.AIRPORT_FLAT_Z_MIN - za)
-    dz_max = np.maximum(0.0, za - config.AIRPORT_FLAT_Z_MAX)
-    dz = np.maximum(dz_min, dz_max)
-    dist_outside = np.hypot(dx, dz)
-
-    # Smoothstep blend from 0 inside airport to 1 outside
-    t = np.clip(dist_outside / 750.0, 0.0, 1.0)
-    blend = t * t * (3.0 - 2.0 * t)
-
-    # Rolling hills outside the airport basin
-    hills = (
-        42.0 * np.sin(xa * 0.0011) * np.cos(za * 0.0010)
-        + 26.0 * np.sin(xa * 0.0023 + 1.1) * np.sin(za * 0.0019 + 0.4)
-        + 12.0 * np.cos((xa + za) * 0.0038)
-        + 48.0
-    )
-    hills = np.maximum(0.0, hills)
-
-    # Distant mountain ring starting around r = 5,200 m from airport center (0, -1500)
-    rc = np.hypot(xa, za + 1500.0)
-    mt = np.clip((rc - 5000.0) / 5500.0, 0.0, 1.0)
-    m_blend = mt * mt * (3.0 - 2.0 * mt)
-    ridges = (
-        420.0 * np.abs(np.sin(xa * 0.00055 + 0.7) * np.cos(za * 0.00052 - 0.3))
-        + 210.0 * np.abs(np.sin((xa - za) * 0.00095))
-        + 95.0 * np.sin(xa * 0.0021) * np.cos(za * 0.0024)
-    )
-    mountains = m_blend * np.maximum(0.0, ridges + 120.0)
-
-    height = blend * (hills + mountains)
-    if is_scalar:
-        return float(height)
-    return height
 
 
 def air_density_at_altitude(alt_m: float) -> float:
@@ -156,6 +112,14 @@ def wind_vector_mps(speed_kts: float, direction_from_deg: float) -> np.ndarray:
     return np.array([-math.sin(rad) * speed_mps, 0.0, math.cos(rad) * speed_mps], dtype=np.float64)
 
 
+def _on_runway(x: float, z: float, airport_code: str) -> bool:
+    """True if (x, z) is on the paved runway of the given airport."""
+    if not airport_code:
+        return False
+    ap = world.airport_by_code(airport_code)
+    return abs(x - ap.x) <= config.RUNWAY_WIDTH * 0.5 and -config.RUNWAY_LENGTH <= z - ap.z <= 0.0
+
+
 def _ring_axis(heading_deg: float) -> np.ndarray:
     """Unit vector a ring faces along: the horizontal direction of flight for its heading."""
     rad = math.radians(heading_deg)
@@ -187,6 +151,7 @@ class LandingScorecard:
     touchdown_dist_from_threshold_m: float
     zone_accuracy: str
     on_runway: bool
+    airport: str = ""
 
 
 @dataclass
@@ -218,6 +183,7 @@ class AircraftState:
     touchdown_offset_m: float = 0.0
     touchdown_z_m: float = 0.0
     touchdown_on_runway: bool = False
+    touchdown_airport: str = ""
     stop_timer: float = 0.0
     scorecard: Optional[LandingScorecard] = None
 
@@ -235,6 +201,7 @@ class AircraftState:
     sideslip_deg: float = 0.0
     stall_warning: bool = False
     stall_speed_kts: float = 48.0
+    stall_aoa_deg: float = config.STALL_AOA_DEG
     air_density: float = config.AIR_DENSITY_SEA_LEVEL
     g_load: float = 1.0
 
@@ -256,11 +223,15 @@ class FlightPhysics:
     """Fixed-timestep 6-DOF flight dynamics engine."""
 
     def __init__(self) -> None:
+        self.ac: AircraftType = TRAINER
         self.state = AircraftState()
         self.wind_speed_kts: float = config.DEFAULT_WIND_SPEED_KTS
         self.wind_dir_deg: float = config.DEFAULT_WIND_DIR_DEG
         self.auto_coordination: bool = True
         self.mode: str = "free_flight"
+        self.rings: list = list(config.WAYPOINT_RINGS)  # active waypoint rings
+        self.start_airport: world.Airport = world.AIRPORTS[0]
+        self.route: Optional[world.Route] = None
         self.reset_free_flight()
 
     def reset_free_flight(self, apply_default_wind: bool = True) -> None:
@@ -269,12 +240,16 @@ class FlightPhysics:
         With apply_default_wind the Free Flight wind from config.py is applied as well;
         a plain restart keeps whatever wind the pilot set in the settings overlay.
         """
-        self.mode = "free_flight"
+        if self.mode != "route":
+            self.mode = "free_flight"
+            self.rings = list(config.WAYPOINT_RINGS)
+            self.start_airport = world.AIRPORTS[0]
         if apply_default_wind:
             self.wind_speed_kts = config.DEFAULT_WIND_SPEED_KTS
             self.wind_dir_deg = config.DEFAULT_WIND_DIR_DEG
+        ap = self.start_airport
         s = AircraftState(
-            pos=np.array([0.0, config.GEAR_DOWN_HEIGHT, -80.0], dtype=np.float64),
+            pos=np.array([ap.x, config.GEAR_DOWN_HEIGHT, ap.z - 80.0], dtype=np.float64),
             vel=np.zeros(3, dtype=np.float64),
             quat=quat_from_euler(0.0, 0.0, 0.0),
             ang_vel=np.zeros(3, dtype=np.float64),
@@ -282,7 +257,7 @@ class FlightPhysics:
             gear_down=True,
             gear_pos=1.0,
             flaps_idx=0,
-            pitch_trim=config.TAKEOFF_PITCH_TRIM,
+            pitch_trim=self.ac.TAKEOFF_PITCH_TRIM,
             on_ground=True,
             was_airborne=False,
             has_taken_off=False,
@@ -297,12 +272,15 @@ class FlightPhysics:
         (used by a restart, so the pilot's own wind settings survive).
         """
         self.mode = "final_approach"
+        self.route = None
+        self.rings = list(config.WAYPOINT_RINGS)
+        self.start_airport = world.AIRPORTS[0]
         if apply_default_wind:
             self.wind_speed_kts = config.APPROACH_WIND_SPEED_KTS
             self.wind_dir_deg = config.APPROACH_WIND_DIR_DEG
         dist_m = config.APPROACH_DISTANCE_NM * config.NM_TO_METERS
         alt_m = config.APPROACH_ALT_FT * config.FEET_TO_METERS
-        speed_mps = config.APPROACH_INITIAL_SPEED_KTS * config.KNOTS_TO_MPS
+        speed_mps = self.ac.APPROACH_INITIAL_SPEED_KTS * config.KNOTS_TO_MPS
 
         # Slight nose-up pitch for stabilized 15-deg-flap approach
         init_pitch = 2.0
@@ -311,17 +289,31 @@ class FlightPhysics:
             vel=np.array([0.0, -2.5, -speed_mps], dtype=np.float64),
             quat=quat_from_euler(init_pitch, 0.0, 0.0),
             ang_vel=np.zeros(3, dtype=np.float64),
-            throttle=config.APPROACH_INITIAL_THROTTLE,
+            throttle=self.ac.APPROACH_INITIAL_THROTTLE,
             gear_down=True,
             gear_pos=1.0,
             flaps_idx=config.APPROACH_INITIAL_FLAPS_IDX,
-            pitch_trim=config.APPROACH_PITCH_TRIM,
+            pitch_trim=self.ac.APPROACH_PITCH_TRIM,
             on_ground=False,
             was_airborne=True,
             has_taken_off=True,
         )
         self.state = s
         self._update_telemetry(np.array([0.0, config.GRAVITY, 0.0]))
+
+    def start_free_flight(self) -> None:
+        """Free Flight from Skyline Field with the home waypoint circuit."""
+        self.mode = "free_flight"
+        self.route = None
+        self.reset_free_flight()
+
+    def start_route(self, route: "world.Route") -> None:
+        """Take off from the route's origin and follow its rings to the destination."""
+        self.mode = "route"
+        self.route = route
+        self.rings = list(route.rings)
+        self.start_airport = world.airport_by_code(route.origin)
+        self.reset_free_flight()
 
     def reset_current_mode(self) -> None:
         """Restart the current mode, keeping the wind the pilot has set."""
@@ -333,7 +325,7 @@ class FlightPhysics:
     def trim_for_current_aoa(self) -> float:
         """Trim setting that makes the current angle of attack the hands-off equilibrium."""
         aoa_rad = math.radians(self.state.aoa_deg)
-        return _clamp(config.AOA_PITCH_STABILITY * aoa_rad / config.PITCH_AUTHORITY, -1.0, 1.0)
+        return _clamp(self.ac.AOA_PITCH_STABILITY * aoa_rad / self.ac.PITCH_AUTHORITY, -1.0, 1.0)
 
     def toggle_gear(self) -> None:
         if not self.state.on_ground and not self.state.crashed:
@@ -345,10 +337,10 @@ class FlightPhysics:
 
     def _compute_lift_drag(self, aoa_rad: float, flaps_deg: int, gear_pos: float, airbrake: bool) -> tuple[float, float]:
         aoa_deg = math.degrees(aoa_rad)
-        stall_deg = config.STALL_AOA_DEG
-        post_deg = config.POST_STALL_AOA_DEG
+        stall_deg = self.ac.STALL_AOA_DEG
+        post_deg = self.ac.POST_STALL_AOA_DEG
 
-        cl_linear = config.CL_0 + config.CL_ALPHA * aoa_rad + config.FLAP_CL_PER_DEG * flaps_deg
+        cl_linear = self.ac.CL_0 + self.ac.CL_ALPHA * aoa_rad + self.ac.FLAP_CL_PER_DEG * flaps_deg
 
         # Smooth stall drop-off above 18 deg AoA (symmetric for negative stall as well)
         abs_aoa = abs(aoa_deg)
@@ -358,28 +350,28 @@ class FlightPhysics:
         elif abs_aoa < post_deg:
             t = (abs_aoa - stall_deg) / (post_deg - stall_deg)
             s = t * t * (3.0 - 2.0 * t)
-            target_cl = math.copysign(config.POST_STALL_CL, aoa_deg)
+            target_cl = math.copysign(self.ac.POST_STALL_CL, aoa_deg)
             cl = cl_linear * (1.0 - s) + target_cl * s
-            stall_extra_drag = config.STALL_DRAG_COEFF * s
+            stall_extra_drag = self.ac.STALL_DRAG_COEFF * s
         else:
-            cl = math.copysign(config.POST_STALL_CL, aoa_deg) * math.cos(math.radians(min(abs_aoa - post_deg, 60.0)))
-            stall_extra_drag = config.STALL_DRAG_COEFF
+            cl = math.copysign(self.ac.POST_STALL_CL, aoa_deg) * math.cos(math.radians(min(abs_aoa - post_deg, 60.0)))
+            stall_extra_drag = self.ac.STALL_DRAG_COEFF
 
         cd_parasitic = (
-            config.CD_0
-            + config.FLAP_CD_PER_DEG * flaps_deg
-            + config.CD_GEAR * gear_pos
-            + (config.CD_AIRBRAKE if airbrake else 0.0)
+            self.ac.CD_0
+            + self.ac.FLAP_CD_PER_DEG * flaps_deg
+            + self.ac.CD_GEAR * gear_pos
+            + (self.ac.CD_AIRBRAKE if airbrake else 0.0)
         )
-        cd_induced = config.INDUCED_DRAG_K * (cl * cl)
+        cd_induced = self.ac.INDUCED_DRAG_K * (cl * cl)
         cd = cd_parasitic + cd_induced + stall_extra_drag
         return cl, cd
 
     def _compute_stall_speed_kts(self, flaps_deg: int, rho: float) -> float:
-        stall_rad = math.radians(config.STALL_AOA_DEG)
-        cl_max = config.CL_0 + config.CL_ALPHA * stall_rad + config.FLAP_CL_PER_DEG * flaps_deg
-        weight = config.AIRCRAFT_MASS * config.GRAVITY
-        v_stall_mps = math.sqrt((2.0 * weight) / max(1e-3, rho * config.WING_AREA * cl_max))
+        stall_rad = math.radians(self.ac.STALL_AOA_DEG)
+        cl_max = self.ac.CL_0 + self.ac.CL_ALPHA * stall_rad + self.ac.FLAP_CL_PER_DEG * flaps_deg
+        weight = self.ac.AIRCRAFT_MASS * config.GRAVITY
+        v_stall_mps = math.sqrt((2.0 * weight) / max(1e-3, rho * self.ac.WING_AREA * cl_max))
         # Return as IAS in knots
         v_ias_mps = v_stall_mps * math.sqrt(rho / config.AIR_DENSITY_SEA_LEVEL)
         return v_ias_mps * config.MPS_TO_KNOTS
@@ -395,17 +387,15 @@ class FlightPhysics:
                 touchdown_dist_from_threshold_m=-s.touchdown_z_m,
                 zone_accuracy="CRASH",
                 on_runway=False,
+                airport=s.touchdown_airport,
             )
 
         abs_offset = abs(s.touchdown_offset_m)
         dist_from_thresh = -s.touchdown_z_m
         vs_abs = abs(s.touchdown_vs_fpm)
 
-        # Check final stopped position on runway as well
-        stopped_on_runway = (
-            abs(s.pos[0]) <= config.RUNWAY_WIDTH * 0.5
-            and -config.RUNWAY_LENGTH <= s.pos[2] <= 0.0
-        )
+        # Check final stopped position on the same runway as well
+        stopped_on_runway = _on_runway(float(s.pos[0]), float(s.pos[2]), s.touchdown_airport)
 
         if not s.touchdown_on_runway:
             zone_str = "OFF RUNWAY"
@@ -439,6 +429,7 @@ class FlightPhysics:
             touchdown_dist_from_threshold_m=dist_from_thresh,
             zone_accuracy=zone_str,
             on_runway=stopped_on_runway and s.touchdown_on_runway,
+            airport=s.touchdown_airport,
         )
 
     def step(self, dt: float, controls: ControlInputs) -> None:
@@ -457,7 +448,7 @@ class FlightPhysics:
         if controls.throttle_direct is not None:
             s.throttle = _clamp(controls.throttle_direct, 0.0, 1.0)
         else:
-            s.throttle = _clamp(s.throttle + controls.throttle_delta * config.THROTTLE_SLEW_RATE * dt, 0.0, 1.0)
+            s.throttle = _clamp(s.throttle + controls.throttle_delta * self.ac.THROTTLE_SLEW_RATE * dt, 0.0, 1.0)
 
         if controls.trim_direct is not None:
             s.pitch_trim = _clamp(controls.trim_direct, -1.0, 1.0)
@@ -516,18 +507,18 @@ class FlightPhysics:
                 lift_dir = lift_dir / lift_norm
             else:
                 lift_dir = up
-            lift_force = (q_dyn * config.WING_AREA * cl) * lift_dir
-            drag_force = (-q_dyn * config.WING_AREA * cd) * v_air_dir
-            side_force = (-q_dyn * config.WING_AREA * config.CY_BETA * beta_rad) * right
+            lift_force = (q_dyn * self.ac.WING_AREA * cl) * lift_dir
+            drag_force = (-q_dyn * self.ac.WING_AREA * cd) * v_air_dir
+            side_force = (-q_dyn * self.ac.WING_AREA * self.ac.CY_BETA * beta_rad) * right
         else:
             lift_force = np.zeros(3)
             drag_force = np.zeros(3)
             side_force = np.zeros(3)
 
         # 5. Thrust (scales gently with air density) & Gravity
-        thrust_mag = s.throttle * config.MAX_THRUST * (rho / config.AIR_DENSITY_SEA_LEVEL) ** 0.7
+        thrust_mag = s.throttle * self.ac.MAX_THRUST * (rho / config.AIR_DENSITY_SEA_LEVEL) ** 0.7
         thrust_force = thrust_mag * fwd
-        gravity_force = np.array([0.0, -config.AIRCRAFT_MASS * config.GRAVITY, 0.0], dtype=np.float64)
+        gravity_force = np.array([0.0, -self.ac.AIRCRAFT_MASS * config.GRAVITY, 0.0], dtype=np.float64)
 
         total_force = thrust_force + lift_force + drag_force + side_force + gravity_force
 
@@ -559,13 +550,12 @@ class FlightPhysics:
                     s.crashed = True
                     s.crash_reason = f"EXCESSIVE PITCH ON IMPACT ({pitch_deg:+.1f}°)"
 
+                ap = world.nearest_airport(float(s.pos[0]), float(s.pos[2]))
+                s.touchdown_airport = ap.code
                 s.touchdown_vs_fpm = impact_vs * config.MPS_TO_FPM
-                s.touchdown_offset_m = float(s.pos[0])
-                s.touchdown_z_m = float(s.pos[2])
-                s.touchdown_on_runway = (
-                    abs(s.pos[0]) <= config.RUNWAY_WIDTH * 0.5
-                    and -config.RUNWAY_LENGTH <= s.pos[2] <= 0.0
-                )
+                s.touchdown_offset_m = float(s.pos[0]) - ap.x
+                s.touchdown_z_m = float(s.pos[2]) - ap.z
+                s.touchdown_on_runway = _on_runway(float(s.pos[0]), float(s.pos[2]), ap.code)
                 s.touchdown_recorded = True
                 s.touchdown_pulse = True
 
@@ -596,7 +586,7 @@ class FlightPhysics:
 
             # Lateral tire grip
             lat_accel = -v_lat_gnd * config.LATERAL_TIRE_GRIP
-            total_force += config.AIRCRAFT_MASS * lat_accel * right_xz
+            total_force += self.ac.AIRCRAFT_MASS * lat_accel * right_xz
 
             # Longitudinal rolling/braking friction
             mu = config.WHEEL_BRAKE_FRICTION if s.brakes else config.WHEEL_ROLLING_FRICTION
@@ -604,7 +594,7 @@ class FlightPhysics:
             if abs(v_fwd_gnd) > 0.05:
                 fric_dir = -math.copysign(1.0, v_fwd_gnd)
                 # Cap friction so it doesn't reverse speed in one tick
-                max_stop_force = config.AIRCRAFT_MASS * abs(v_fwd_gnd) / dt
+                max_stop_force = self.ac.AIRCRAFT_MASS * abs(v_fwd_gnd) / dt
                 fric_mag = min(max_fric_force, max_stop_force)
                 total_force += (fric_dir * fric_mag) * fwd_xz
             else:
@@ -622,7 +612,7 @@ class FlightPhysics:
                 s.has_taken_off = True
 
         # 7. Integrate linear velocity & position
-        accel = total_force / config.AIRCRAFT_MASS
+        accel = total_force / self.ac.AIRCRAFT_MASS
         s.vel += accel * dt
         s.pos += s.vel * dt
 
@@ -635,7 +625,7 @@ class FlightPhysics:
                 s.vel[1] = 0.0
 
         # 8. Angular dynamics (Pitch, Roll, Yaw)
-        air_factor = _clamp(tas / config.REF_AIRSPEED_MPS, config.MIN_CONTROL_AIR_FACTOR, config.MAX_CONTROL_AIR_FACTOR)
+        air_factor = _clamp(tas / self.ac.REF_AIRSPEED_MPS, config.MIN_CONTROL_AIR_FACTOR, config.MAX_CONTROL_AIR_FACTOR)
 
         yaw_cmd = controls.yaw
         if self.auto_coordination and not s.on_ground:
@@ -647,28 +637,28 @@ class FlightPhysics:
         # Stall nose-drop moment above critical AoA
         stall_nose_drop = 0.0
         aoa_deg = math.degrees(aoa_rad)
-        if not s.on_ground and abs(aoa_deg) > config.STALL_AOA_DEG:
-            excess = _clamp((abs(aoa_deg) - config.STALL_AOA_DEG) / 12.0, 0.0, 1.0)
-            stall_nose_drop = -math.copysign(config.STALL_NOSE_DROP_GAIN * excess, aoa_deg)
+        if not s.on_ground and abs(aoa_deg) > self.ac.STALL_AOA_DEG:
+            excess = _clamp((abs(aoa_deg) - self.ac.STALL_AOA_DEG) / 12.0, 0.0, 1.0)
+            stall_nose_drop = -math.copysign(self.ac.STALL_NOSE_DROP_GAIN * excess, aoa_deg)
 
         p_dot = (
-            controls.roll * config.ROLL_AUTHORITY * air_factor
-            - config.ROLL_DAMPING * air_factor * p
-            - config.DIHEDRAL_STABILITY * beta_rad * air_factor
+            controls.roll * self.ac.ROLL_AUTHORITY * air_factor
+            - self.ac.ROLL_DAMPING * air_factor * p
+            - self.ac.DIHEDRAL_STABILITY * beta_rad * air_factor
         )
         # Elevator trim adds a steady pitch moment, so the aircraft holds an angle of attack
         # (and therefore a speed) hands-off instead of nosing over when the stick is released.
         q_dot = (
-            _clamp(controls.pitch + s.pitch_trim, -1.0, 1.0) * config.PITCH_AUTHORITY * air_factor
-            - config.PITCH_DAMPING * air_factor * q
-            - config.AOA_PITCH_STABILITY * aoa_rad * air_factor
+            _clamp(controls.pitch + s.pitch_trim, -1.0, 1.0) * self.ac.PITCH_AUTHORITY * air_factor
+            - self.ac.PITCH_DAMPING * air_factor * q
+            - self.ac.AOA_PITCH_STABILITY * aoa_rad * air_factor
             + stall_nose_drop
         )
         adverse_yaw = 0.0 if self.auto_coordination else -controls.roll * config.ADVERSE_YAW_GAIN * air_factor
         r_dot = (
-            yaw_cmd * config.YAW_AUTHORITY * air_factor
-            - config.YAW_DAMPING * air_factor * r
-            + config.WEATHERCOCK_STABILITY * beta_rad * air_factor
+            yaw_cmd * self.ac.YAW_AUTHORITY * air_factor
+            - self.ac.YAW_DAMPING * air_factor * r
+            + self.ac.WEATHERCOCK_STABILITY * beta_rad * air_factor
             + adverse_yaw
         )
 
@@ -706,7 +696,7 @@ class FlightPhysics:
         # 9. Waypoint ring pass-through check: the aircraft must cross the ring's plane
         #    (in either direction) inside its radius during this step.
         prev_pos = s.pos - s.vel * dt
-        for idx, (wx, wy, wz, wh, wrad) in enumerate(config.WAYPOINT_RINGS):
+        for idx, (wx, wy, wz, wh, wrad) in enumerate(self.rings):
             if idx in s.waypoints_passed:
                 continue
             centre = np.array([wx, wy, wz], dtype=np.float64)
@@ -763,9 +753,10 @@ class FlightPhysics:
             s.sideslip_deg = 0.0
 
         s.stall_speed_kts = self._compute_stall_speed_kts(s.flaps_deg, rho)
+        s.stall_aoa_deg = self.ac.STALL_AOA_DEG
         s.stall_warning = (
             not s.on_ground
             and not s.crashed
-            and (abs(s.aoa_deg) >= config.STALL_AOA_DEG * 0.86 or s.ias_kts < s.stall_speed_kts * 1.05)
+            and (abs(s.aoa_deg) >= self.ac.STALL_AOA_DEG * 0.86 or s.ias_kts < s.stall_speed_kts * 1.05)
         )
         s.g_load = float(np.dot(specific_force, up)) / config.GRAVITY

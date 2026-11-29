@@ -96,10 +96,133 @@ from OpenGL.GL import (
     glVertexPointer,
     glViewport,
 )
-from OpenGL.GLU import gluLookAt, gluPerspective
+from OpenGL.GL import (
+    GL_LEQUAL,
+    GL_LESS,
+    GL_LINEAR_MIPMAP_LINEAR,
+    GL_MULTISAMPLE,
+    GL_POLYGON_OFFSET_FILL,
+    GL_REPEAT,
+    GL_RGB,
+    GL_TEXTURE_2D,
+    GL_TEXTURE_COORD_ARRAY,
+    GL_TEXTURE_MAG_FILTER,
+    GL_TEXTURE_MIN_FILTER,
+    GL_TEXTURE_WRAP_S,
+    GL_TEXTURE_WRAP_T,
+    GL_UNSIGNED_BYTE,
+    glBindTexture,
+    glDepthFunc,
+    glGenTextures,
+    glPolygonOffset,
+    glTexCoordPointer,
+    glTexParameteri,
+)
+from OpenGL.GL import GL_TEXTURE0, GL_TEXTURE1, glActiveTexture, glClientActiveTexture
+from OpenGL.GLU import gluBuild2DMipmaps, gluLookAt, gluPerspective
 
 import config
+import meshes
+import world
 from physics import AircraftState, quat_to_matrix, terrain_height
+
+
+def _draw_arrays(mode: int, verts: np.ndarray, norms: np.ndarray | None, cols: np.ndarray, uvs: np.ndarray | None = None) -> None:
+    """Draw (or compile into the current display list) flat vertex arrays."""
+    if len(verts) == 0:
+        return
+    glEnableClientState(GL_VERTEX_ARRAY)
+    glEnableClientState(GL_COLOR_ARRAY)
+    glVertexPointer(3, GL_FLOAT, 0, np.ascontiguousarray(verts, dtype=np.float32))
+    glColorPointer(3, GL_FLOAT, 0, np.ascontiguousarray(cols, dtype=np.float32))
+    if norms is not None:
+        glEnableClientState(GL_NORMAL_ARRAY)
+        glNormalPointer(GL_FLOAT, 0, np.ascontiguousarray(norms, dtype=np.float32))
+    if uvs is not None:
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY)
+        glTexCoordPointer(2, GL_FLOAT, 0, np.ascontiguousarray(uvs, dtype=np.float32))
+    glDrawArrays(mode, 0, len(verts))
+    if uvs is not None:
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY)
+    if norms is not None:
+        glDisableClientState(GL_NORMAL_ARRAY)
+    glDisableClientState(GL_COLOR_ARRAY)
+    glDisableClientState(GL_VERTEX_ARRAY)
+
+
+def _nearest(x: np.ndarray, z: np.ndarray, cam: np.ndarray, max_dist: float, max_count: int) -> np.ndarray:
+    """Indices of the points within max_dist of the camera, closest first, at most max_count."""
+    d2 = (x - cam[0]) ** 2 + (z - cam[2]) ** 2
+    idx = np.nonzero(d2 < max_dist * max_dist)[0]
+    if len(idx) > max_count:
+        idx = idx[np.argpartition(d2[idx], max_count)[:max_count]]
+    return idx
+
+
+def _window_texture_rgb(size: int = 64) -> bytes:
+    """One window bay (4 m x 3.4 m floor) for building facades: wall frame + glass, some lit."""
+    img = np.full((size, size, 3), 225, dtype=np.uint8)  # wall (tinted by vertex colour)
+    y0, y1 = int(size * 0.22), int(size * 0.82)
+    x0, x1 = int(size * 0.14), int(size * 0.86)
+    img[y0:y1, x0:x1] = (70, 92, 118)  # glass
+    img[y0:y1, x0:x1][:, :, :] = np.clip(img[y0:y1, x0:x1] + np.linspace(0, 40, y1 - y0)[:, None, None], 0, 255).astype(np.uint8)
+    img[y0 - 2:y0, x0:x1] = 160  # sill shadow
+    return img.tobytes()
+
+
+def _ground_detail_rgb(size: int = 256, seed: int = 7) -> bytes:
+    """Tileable grey detail texture for the terrain: a patchwork of fields plus fine speckle.
+
+    The terrain mesh is coarse (~250 m per cell), so on its own the ground looks the same at
+    300 ft and 3000 ft. Modulating it with this texture gives the eye a sense of height and speed.
+    """
+    rng = np.random.default_rng(seed)
+
+    def periodic_noise(cells: int) -> np.ndarray:
+        g = rng.random((cells, cells))
+        t = np.arange(size) * cells / size
+        i0 = np.floor(t).astype(int)
+        f = t - i0
+        f = f * f * (3 - 2 * f)
+        i1 = (i0 + 1) % cells
+        a = g[i0][:, i0] * (1 - f)[None, :] + g[i0][:, i1] * f[None, :]
+        b = g[i1][:, i0] * (1 - f)[None, :] + g[i1][:, i1] * f[None, :]
+        return a * (1 - f)[:, None] + b * f[:, None]
+
+    # Fields: an 8x8 grid of plots, each split once along a random axis, each with its own shade
+    cells = 8
+    cs = size // cells
+    fields = np.zeros((size, size))
+    for i in range(cells):
+        for j in range(cells):
+            block = rng.uniform(0.70, 1.0, 2)
+            split = int(rng.integers(cs // 4, 3 * cs // 4))
+            if rng.random() < 0.5:
+                fields[i * cs:i * cs + split, j * cs:(j + 1) * cs] = block[0]
+                fields[i * cs + split:(i + 1) * cs, j * cs:(j + 1) * cs] = block[1]
+            else:
+                fields[i * cs:(i + 1) * cs, j * cs:j * cs + split] = block[0]
+                fields[i * cs:(i + 1) * cs, j * cs + split:(j + 1) * cs] = block[1]
+    # Hedgerows along plot edges
+    edge = np.zeros((size, size), dtype=bool)
+    edge[::cs, :] = edge[:, ::cs] = True
+    fields[edge] *= 0.72
+    lum = 0.55 * fields + 0.25 * periodic_noise(16) + 0.12 * periodic_noise(64) + 0.08 * rng.random((size, size))
+    lum = 0.62 + 0.38 * (lum - lum.min()) / (lum.max() - lum.min())
+    img = np.repeat((lum * 255).astype(np.uint8)[..., None], 3, axis=-1)
+    return img.tobytes()
+
+
+def _ground_fine_rgb(size: int = 128, seed: int = 11) -> bytes:
+    """Tileable fine speckle averaging ~0.9, for the terrain's second texture unit."""
+    rng = np.random.default_rng(seed)
+    n = rng.random((size, size))
+    # Blur a little (wrapping) so it reads as clumps rather than pixel noise
+    n = (n + np.roll(n, 1, 0) + np.roll(n, -1, 0) + np.roll(n, 1, 1) + np.roll(n, -1, 1)) / 5.0
+    n = (n - n.min()) / (n.max() - n.min())
+    rows = 0.5 + 0.5 * np.sin(np.arange(size) * (2 * np.pi * 16 / size))  # faint furrows
+    lum = 0.78 + 0.16 * n + 0.06 * rows[None, :]
+    return np.repeat((np.clip(lum, 0, 1) * 255).astype(np.uint8)[..., None], 3, axis=-1).tobytes()
 
 
 def _draw_box(cx: float, cy: float, cz: float, sx: float, sy: float, sz: float) -> None:
@@ -251,8 +374,21 @@ class WorldRenderer:
 
         self._terrain_list: int = 0
         self._airport_list: int = 0
-        self._aircraft_body_list: int = 0
         self._sky_list: int = 0
+        self._city_list: int = 0
+        self._tree_list: int = 0
+        self._cloud_list: int = 0
+        self._window_tex: int = 0
+        self._model_lists: dict[str, int] = {}
+        self.aircraft_model = "trainer"
+
+        # Moving traffic and pedestrians (positions computed each frame near the camera)
+        self._car_lanes = np.zeros((0, 5))
+        self._car_params = np.zeros((0, 4))
+        self._car_cols = np.zeros((0, 3))
+        self._walks = np.zeros((0, 5))
+        self._ped_params = np.zeros((0, 3))
+        self._ped_cols = np.zeros((0, 3))
 
         self._init_gl()
         self._build_static_lists()
@@ -266,7 +402,8 @@ class WorldRenderer:
         glCullFace(GL_BACK)
         glHint(GL_PERSPECTIVE_CORRECTION_HINT, GL_NICEST)
 
-        glClearColor(0.66, 0.81, 0.94, 1.0)
+        glClearColor(0.70, 0.82, 0.93, 1.0)
+        glEnable(GL_MULTISAMPLE)
 
         # Sun directional lighting
         glEnable(GL_LIGHTING)
@@ -284,9 +421,9 @@ class WorldRenderer:
         # Horizon fog
         glEnable(GL_FOG)
         glFogi(GL_FOG_MODE, GL_LINEAR)
-        glFogf(GL_FOG_START, 3800.0)
-        glFogf(GL_FOG_END, 18500.0)
-        glFogfv(GL_FOG_COLOR, (0.66, 0.81, 0.94, 1.0))
+        glFogf(GL_FOG_START, config.FOG_START)
+        glFogf(GL_FOG_END, config.FOG_END)
+        glFogfv(GL_FOG_COLOR, (0.70, 0.82, 0.93, 1.0))
 
     def resize(self, width: int, height: int) -> None:
         self.width = max(1, width)
@@ -318,10 +455,44 @@ class WorldRenderer:
             self.orbit_dist = max(8.0, min(180.0, self.orbit_dist * (0.88 if delta > 0 else 1.13)))
 
     def _build_static_lists(self) -> None:
+        self._build_window_texture()
         self._build_sky_list()
         self._build_terrain_list()
         self._build_airport_list()
-        self._build_aircraft_body_list()
+        self._build_city_lists()
+        self._build_tree_list()
+        self._build_cloud_list()
+        self._build_aircraft_models()
+
+    def _build_window_texture(self) -> None:
+        self._window_tex = int(glGenTextures(1))
+        glBindTexture(GL_TEXTURE_2D, self._window_tex)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGB, 64, 64, GL_RGB, GL_UNSIGNED_BYTE, _window_texture_rgb(64))
+        glBindTexture(GL_TEXTURE_2D, 0)
+
+        self._ground_tex = int(glGenTextures(1))
+        glBindTexture(GL_TEXTURE_2D, self._ground_tex)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGB, 256, 256, GL_RGB, GL_UNSIGNED_BYTE, _ground_detail_rgb(256))
+        glBindTexture(GL_TEXTURE_2D, 0)
+
+        # Fine speckle (grass clumps, furrows) on a second texture unit, repeating every ~150 m.
+        # It shrinks visibly as you climb, which is what gives the ground a sense of height.
+        self._ground_fine_tex = int(glGenTextures(1))
+        glBindTexture(GL_TEXTURE_2D, self._ground_fine_tex)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGB, 128, 128, GL_RGB, GL_UNSIGNED_BYTE, _ground_fine_rgb(128))
+        glBindTexture(GL_TEXTURE_2D, 0)
 
     def _build_sky_list(self) -> None:
         self._sky_list = glGenLists(1)
@@ -375,9 +546,9 @@ class WorldRenderer:
         glEndList()
 
     def _build_terrain_list(self) -> None:
-        nx, nz = 124, 124
-        xs = np.linspace(-15000.0, 15000.0, nx)
-        zs = np.linspace(-16500.0, 13500.0, nz)
+        nx, nz = config.TERRAIN_GRID
+        xs = np.linspace(world.WORLD_X[0], world.WORLD_X[1], nx)
+        zs = np.linspace(world.WORLD_Z[0], world.WORLD_Z[1], nz)
         Xg, Zg = np.meshgrid(xs, zs, indexing="ij")
         Yg = terrain_height(Xg, Zg)
 
@@ -386,38 +557,43 @@ class WorldRenderer:
         dz = zs[1] - zs[0]
         dYdX = np.gradient(Yg, dx, axis=0)
         dYdZ = np.gradient(Yg, dz, axis=1)
-        Nx = -dYdX
-        Ny = np.ones_like(Yg)
-        Nz = -dYdZ
-        n_len = np.sqrt(Nx * Nx + Ny * Ny + Nz * Nz)
-        Nx /= n_len
-        Ny /= n_len
-        Nz /= n_len
+        N = np.stack([-dYdX, np.ones_like(Yg), -dYdZ], axis=-1)
+        N /= np.linalg.norm(N, axis=-1, keepdims=True)
+        slope = 1.0 - N[..., 1]  # 0 flat .. ~1 cliff
 
-        # Vectorized altitude-based vertex coloring
-        R = np.empty_like(Yg, dtype=np.float32)
-        G = np.empty_like(Yg, dtype=np.float32)
-        B = np.empty_like(Yg, dtype=np.float32)
-
-        m0 = Yg < 2.0
-        m1 = (~m0) & (Yg < 90.0)
-        m2 = (~m0) & (~m1) & (Yg < 280.0)
-        m3 = (~m0) & (~m1) & (~m2) & (Yg < 520.0)
-        m4 = (~m0) & (~m1) & (~m2) & (~m3)
-
-        R[m0], G[m0], B[m0] = 0.20, 0.42, 0.22
-        t1 = Yg[m1] / 90.0
-        R[m1], G[m1], B[m1] = 0.20 + 0.16 * t1, 0.42 + 0.06 * t1, 0.22 + 0.05 * t1
-        t2 = (Yg[m2] - 90.0) / 190.0
-        R[m2], G[m2], B[m2] = 0.36 + 0.13 * t2, 0.48 - 0.04 * t2, 0.27 + 0.07 * t2
-        t3 = (Yg[m3] - 280.0) / 240.0
-        R[m3], G[m3], B[m3] = 0.49 + 0.04 * t3, 0.44 + 0.08 * t3, 0.34 + 0.19 * t3
-        t4 = np.minimum(1.0, (Yg[m4] - 520.0) / 180.0)
-        R[m4], G[m4], B[m4] = 0.53 + 0.39 * t4, 0.52 + 0.42 * t4, 0.53 + 0.44 * t4
+        # Colour: farmland patchwork in the lowlands, forest-green hills, rock on steep
+        # slopes, snow on high peaks, sand and red rock around Mesa Junction, water in lakes.
+        patch = world._hash_noise(Xg, Zg, 520.0, 5.0)
+        patch2 = world._hash_noise(Xg, Zg, 230.0, 8.0)
+        fine = world._hash_noise(Xg, Zg, 90.0, 13.0)
+        grass = np.stack([0.30 + 0.06 * patch, 0.47 + 0.07 * patch2, 0.22 + 0.03 * patch], -1)
+        field_mix = np.clip((patch2 - 0.25) * 3.0, 0.0, 1.0)[..., None] * (Yg < 140.0)[..., None]
+        fields = np.stack([0.55 + 0.08 * patch, 0.52 + 0.06 * patch2, 0.30 + 0.03 * fine], -1)
+        col = grass * (1.0 - field_mix * 0.8) + fields * field_mix * 0.8
+        forest = np.array([0.17, 0.33, 0.17]) * (1.0 + 0.08 * fine[..., None])
+        forest_mix = np.clip((Yg - 110.0) / 120.0, 0.0, 1.0)[..., None] * np.clip(1.4 - slope[..., None] * 4.0, 0.0, 1.0)
+        col = col * (1.0 - forest_mix) + forest * forest_mix
+        rock = np.array([0.47, 0.44, 0.40]) * (1.0 + 0.10 * fine[..., None])
+        rock_mix = np.clip((slope[..., None] - 0.12) * 5.0, 0.0, 1.0) * np.clip(Yg[..., None] / 120.0, 0.0, 1.0)
+        col = col * (1.0 - rock_mix) + rock * rock_mix
+        snow_mix = np.clip((Yg - 900.0 - 120.0 * fine) / 160.0, 0.0, 1.0)[..., None] * np.clip(1.2 - slope[..., None] * 2.0, 0.0, 1.0)
+        col = col * (1.0 - snow_mix) + np.array([0.93, 0.94, 0.96]) * snow_mix
+        ms = world.AIRPORTS[3]
+        desert = (1.0 - world._smoothstep((np.hypot(Xg - ms.x, Zg - (ms.z - 1500.0)) - 9000.0) / 5000.0))[..., None]
+        sand = np.stack([0.76 + 0.05 * patch, 0.62 + 0.05 * patch2, np.full_like(patch, 0.42)], -1)
+        redrock = np.array([0.66, 0.38, 0.25]) * (1.0 + 0.08 * fine[..., None])
+        desert_col = sand * (1.0 - np.clip((Yg[..., None] - 30.0) / 80.0, 0.0, 1.0)) + redrock * np.clip((Yg[..., None] - 30.0) / 80.0, 0.0, 1.0)
+        col = col * (1.0 - desert) + desert_col * desert
+        water = world.lake_mask(Xg, Zg)[..., None]
+        col = col * (1.0 - water) + np.array(world.WATER_COLOR) * water
+        N = N * (1.0 - water) + np.array([0.0, 1.0, 0.0]) * water
 
         verts = np.stack([Xg, Yg, Zg], axis=-1).reshape(-1, 3).astype(np.float32)
-        norms = np.stack([Nx, Ny, Nz], axis=-1).reshape(-1, 3).astype(np.float32)
-        cols = np.stack([R, G, B], axis=-1).reshape(-1, 3).astype(np.float32)
+        norms = N.reshape(-1, 3).astype(np.float32)
+        # The detail texture averages ~0.8, so brighten the base colour to keep overall tone
+        cols = np.clip(col * 1.36, 0.0, 1.0).reshape(-1, 3).astype(np.float32)
+        uvs = (np.stack([Xg, Zg], axis=-1).reshape(-1, 2) / config.GROUND_DETAIL_TILE_M).astype(np.float32)
+        uvs_fine = (np.stack([Xg, Zg], axis=-1).reshape(-1, 2) / config.GROUND_FINE_TILE_M).astype(np.float32)
 
         ii, jj = np.meshgrid(np.arange(nx - 1), np.arange(nz - 1), indexing="ij")
         v00 = (ii * nz + jj).ravel()
@@ -425,51 +601,247 @@ class WorldRenderer:
         v10 = ((ii + 1) * nz + jj).ravel()
         v11 = ((ii + 1) * nz + (jj + 1)).ravel()
         indices = np.concatenate(
-            [
-                np.stack([v00, v01, v10], axis=1),
-                np.stack([v10, v01, v11], axis=1),
-            ],
+            [np.stack([v00, v01, v10], axis=1), np.stack([v10, v01, v11], axis=1)],
             axis=0,
         ).astype(np.uint32).ravel()
 
-        # Wireframe grid lines (every 2nd grid line)
-        grid_lines = []
-        grid_cols = []
-        for i in range(0, nx, 2):
-            p = np.stack([Xg[i, ::2], Yg[i, ::2] + 0.35, Zg[i, ::2]], axis=1)
-            c = np.where(Yg[i, ::2, None] < 15.0, [0.30, 0.56, 0.34], [0.58, 0.62, 0.45])
-            grid_lines.append(np.stack([p[:-1], p[1:]], axis=1).reshape(-1, 3))
-            grid_cols.append(np.stack([c[:-1], c[1:]], axis=1).reshape(-1, 3))
-        for j in range(0, nz, 2):
-            p = np.stack([Xg[::2, j], Yg[::2, j] + 0.35, Zg[::2, j]], axis=1)
-            c = np.where(Yg[::2, j, None] < 15.0, [0.30, 0.56, 0.34], [0.58, 0.62, 0.45])
-            grid_lines.append(np.stack([p[:-1], p[1:]], axis=1).reshape(-1, 3))
-            grid_cols.append(np.stack([c[:-1], c[1:]], axis=1).reshape(-1, 3))
-        g_verts = np.concatenate(grid_lines, axis=0).astype(np.float32)
-        g_cols = np.concatenate(grid_cols, axis=0).astype(np.float32)
-
         self._terrain_list = glGenLists(1)
         glNewList(self._terrain_list, GL_COMPILE)
-
         glEnableClientState(GL_VERTEX_ARRAY)
         glEnableClientState(GL_NORMAL_ARRAY)
         glEnableClientState(GL_COLOR_ARRAY)
         glVertexPointer(3, GL_FLOAT, 0, verts)
         glNormalPointer(GL_FLOAT, 0, norms)
         glColorPointer(3, GL_FLOAT, 0, cols)
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY)
+        glTexCoordPointer(2, GL_FLOAT, 0, uvs)
+        glEnable(GL_TEXTURE_2D)
+        glBindTexture(GL_TEXTURE_2D, self._ground_tex)
+        glClientActiveTexture(GL_TEXTURE1)
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY)
+        glTexCoordPointer(2, GL_FLOAT, 0, uvs_fine)
+        glActiveTexture(GL_TEXTURE1)
+        glEnable(GL_TEXTURE_2D)
+        glBindTexture(GL_TEXTURE_2D, self._ground_fine_tex)
         glDrawElements(GL_TRIANGLES, len(indices), GL_UNSIGNED_INT, indices)
-        glDisableClientState(GL_NORMAL_ARRAY)
-
-        glDisable(GL_LIGHTING)
-        glLineWidth(1.0)
-        glVertexPointer(3, GL_FLOAT, 0, g_verts)
-        glColorPointer(3, GL_FLOAT, 0, g_cols)
-        glDrawArrays(GL_LINES, 0, len(g_verts))
-        glEnable(GL_LIGHTING)
-
+        glBindTexture(GL_TEXTURE_2D, 0)
+        glDisable(GL_TEXTURE_2D)
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY)
+        glActiveTexture(GL_TEXTURE0)
+        glClientActiveTexture(GL_TEXTURE0)
+        glBindTexture(GL_TEXTURE_2D, 0)
+        glDisable(GL_TEXTURE_2D)
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY)
         glDisableClientState(GL_COLOR_ARRAY)
+        glDisableClientState(GL_NORMAL_ARRAY)
         glDisableClientState(GL_VERTEX_ARRAY)
         glEndList()
+
+    # ------------------------------------------------------------------
+    # Cities: buildings, roads, and the data for moving cars and people
+    # ------------------------------------------------------------------
+    def _build_city_lists(self) -> None:
+        palette = np.array(
+            [
+                (0.82, 0.80, 0.76), (0.72, 0.74, 0.78), (0.86, 0.78, 0.66), (0.62, 0.66, 0.72),
+                (0.78, 0.70, 0.62), (0.90, 0.88, 0.84), (0.55, 0.62, 0.70), (0.74, 0.62, 0.55),
+            ]
+        )
+        desert_palette = np.array(
+            [(0.86, 0.74, 0.58), (0.80, 0.66, 0.50), (0.90, 0.82, 0.68), (0.76, 0.60, 0.46)] * 2
+        )
+        roof_cols = np.array([(0.55, 0.25, 0.20), (0.40, 0.30, 0.26), (0.30, 0.32, 0.36), (0.60, 0.35, 0.25)])
+        rng = np.random.default_rng(99)
+
+        wall_parts, roof_parts, flat_roofs, road_quads = [], [], [], []
+        lanes, walks = [], []
+        for city in world.CITIES:
+            lay = world.city_layout(city)
+            b = lay.buildings
+            if len(b):
+                pal = desert_palette if city.style == "desert" else palette
+                cols = pal[b[:, 5].astype(int) % len(pal)]
+                gy = 0.0  # cities sit on flattened ground
+                centers = np.stack([b[:, 0], gy + b[:, 4] * 0.5, b[:, 1]], 1)
+                sizes = np.stack([b[:, 2], b[:, 4], b[:, 3]], 1)
+                wall_parts.append(meshes.building_walls(centers, sizes, cols))
+                pitched = b[:, 6] > 0.5
+                if np.any(pitched):
+                    rc = roof_cols[rng.integers(0, len(roof_cols), int(pitched.sum()))]
+                    roof_parts.append(meshes.hip_roofs(centers[pitched], sizes[pitched], rc))
+                flat = ~pitched
+                if np.any(flat):
+                    top_c = np.stack([b[flat, 0], b[flat, 4] + 0.05, b[flat, 1]], 1)
+                    top_s = np.stack([b[flat, 2], np.full(int(flat.sum()), 0.1), b[flat, 3]], 1)
+                    flat_roofs.append(meshes.boxes(top_c, top_s, cols[flat] * 0.62))
+            for x0, z0, x1, z1, w in lay.roads:
+                road_quads.append((x0, z0, x1, z1, w))
+            if len(lay.car_lanes):
+                lanes.append(lay.car_lanes)
+            if len(lay.sidewalks):
+                walks.append(lay.sidewalks)
+
+        self._city_list = glGenLists(1)
+        glNewList(self._city_list, GL_COMPILE)
+        # Roads first, pulled toward the camera so they never flicker into the ground
+        glEnable(GL_POLYGON_OFFSET_FILL)
+        glPolygonOffset(-2.0, -4.0)
+        glBegin(GL_QUADS)
+        glNormal3f(0.0, 1.0, 0.0)
+        for x0, z0, x1, z1, w in road_quads:
+            length = math.hypot(x1 - x0, z1 - z0)
+            if length < 1.0:
+                continue
+            nx_, nz_ = -(z1 - z0) / length * w * 0.5, (x1 - x0) / length * w * 0.5
+            steps = max(1, int(length // 60.0))
+            glColor3f(0.20, 0.21, 0.23)
+            for k in range(steps):
+                t0, t1 = k / steps, (k + 1) / steps
+                ax, az = x0 + (x1 - x0) * t0, z0 + (z1 - z0) * t0
+                bx, bz = x0 + (x1 - x0) * t1, z0 + (z1 - z0) * t1
+                ya = terrain_height(ax, az) + 0.15
+                yb = terrain_height(bx, bz) + 0.15
+                glVertex3f(ax - nx_, ya, az - nz_)
+                glVertex3f(ax + nx_, ya, az + nz_)
+                glVertex3f(bx + nx_, yb, bz + nz_)
+                glVertex3f(bx - nx_, yb, bz - nz_)
+        glEnd()
+        glDisable(GL_POLYGON_OFFSET_FILL)
+
+        glEnable(GL_TEXTURE_2D)
+        glBindTexture(GL_TEXTURE_2D, self._window_tex)
+        for v, n, c, uv in wall_parts:
+            _draw_arrays(GL_QUADS, v, n, c, uv)
+        glBindTexture(GL_TEXTURE_2D, 0)
+        glDisable(GL_TEXTURE_2D)
+        for v, n, c in flat_roofs:
+            _draw_arrays(GL_QUADS, v, n, c)
+        for v, n, c in roof_parts:
+            _draw_arrays(GL_TRIANGLES, v, n, c)
+        glEndList()
+
+        # Car lanes: x0, z0, x1, z1, length; each car: lane index, phase, speed, colour index
+        if lanes:
+            L = np.concatenate(lanes)
+            length = np.hypot(L[:, 2] - L[:, 0], L[:, 3] - L[:, 1])
+            self._car_lanes = np.column_stack([L, length])
+            counts = np.maximum(1, (length / config.CAR_SPACING_M).astype(int))
+            lane_idx = np.repeat(np.arange(len(L)), counts)
+            n_cars = len(lane_idx)
+            car_rng = np.random.default_rng(7)
+            self._car_params = np.column_stack(
+                [lane_idx, car_rng.random(n_cars), car_rng.uniform(9.0, 16.0, n_cars), car_rng.integers(0, 8, n_cars)]
+            )
+            car_palette = np.array(
+                [(0.80, 0.10, 0.10), (0.95, 0.95, 0.95), (0.10, 0.10, 0.12), (0.15, 0.30, 0.70),
+                 (0.60, 0.62, 0.66), (0.95, 0.80, 0.15), (0.10, 0.45, 0.25), (0.45, 0.10, 0.40)]
+            )
+            self._car_cols = car_palette[self._car_params[:, 3].astype(int)]
+        if walks:
+            W = np.concatenate(walks)
+            length = np.hypot(W[:, 2] - W[:, 0], W[:, 3] - W[:, 1])
+            self._walks = np.column_stack([W, length])
+            counts = np.maximum(2, (length / config.PEDESTRIAN_SPACING_M).astype(int))
+            walk_idx = np.repeat(np.arange(len(W)), counts)
+            n_ped = len(walk_idx)
+            ped_rng = np.random.default_rng(17)
+            self._ped_params = np.column_stack([walk_idx, ped_rng.random(n_ped), ped_rng.uniform(1.1, 1.7, n_ped)])
+            shirts = np.array(
+                [(0.85, 0.20, 0.20), (0.20, 0.40, 0.85), (0.95, 0.85, 0.30), (0.25, 0.65, 0.35),
+                 (0.95, 0.95, 0.95), (0.15, 0.15, 0.18), (0.90, 0.50, 0.15), (0.60, 0.30, 0.70)]
+            )
+            self._ped_cols = shirts[ped_rng.integers(0, len(shirts), n_ped)]
+
+    def _build_tree_list(self) -> None:
+        """Scatter forests and lone trees over open countryside."""
+        rng = np.random.default_rng(1234)
+        n = config.TREE_CANDIDATES
+        x = rng.uniform(world.WORLD_X[0] * 0.7, world.WORLD_X[1] * 0.7, n)
+        z = rng.uniform(world.WORLD_Z[0] * 0.7, world.WORLD_Z[1] * 0.7, n)
+        y = terrain_height(x, z)
+        open_land = world._flatten_mask(x, z) > 0.85
+        forest = world._hash_noise(x, z, 1500.0, 31.0) > 0.05
+        ms = world.AIRPORTS[3]
+        not_desert = np.hypot(x - ms.x, z - (ms.z - 1500.0)) > 12000.0
+        keep = open_land & forest & not_desert & (y > 2.0) & (y < 820.0)
+        # thin trees on steep ground
+        eps = 25.0
+        slope = np.abs(terrain_height(x + eps, z) - y) / eps + np.abs(terrain_height(x, z + eps) - y) / eps
+        keep &= slope < 0.9
+        x, y, z = x[keep], y[keep], z[keep]
+        m = len(x)
+        h = rng.uniform(9.0, 18.0, m)
+        r = h * rng.uniform(0.28, 0.38, m)
+        g = rng.uniform(0.0, 1.0, m)
+        cols = np.stack([0.10 + 0.08 * g, 0.28 + 0.12 * g, 0.12 + 0.05 * g], 1)
+        bases = np.stack([x, y + h * 0.18, z], 1)
+        v, nrm, c = meshes.cones(bases, h, r, cols, segs=5)
+        trunks = meshes.boxes(np.stack([x, y + h * 0.1, z], 1), np.stack([r * 0.25, h * 0.2, r * 0.25], 1), np.tile([0.35, 0.25, 0.15], (m, 1)), top=False)
+        self._tree_list = glGenLists(1)
+        glNewList(self._tree_list, GL_COMPILE)
+        _draw_arrays(GL_TRIANGLES, v, nrm, c)
+        _draw_arrays(GL_QUADS, *trunks)
+        glEndList()
+
+    def _build_cloud_list(self) -> None:
+        """Fair-weather cumulus: clusters of flat-bottomed puffs around 1,800 m."""
+        rng = np.random.default_rng(55)
+        centres, radii = [], []
+        for _ in range(config.CLOUD_COUNT):
+            cx = rng.uniform(world.WORLD_X[0], world.WORLD_X[1])
+            cz = rng.uniform(world.WORLD_Z[0], world.WORLD_Z[1])
+            cy = rng.uniform(1700.0, 2300.0)
+            size = rng.uniform(220.0, 520.0)
+            for _p in range(rng.integers(4, 8)):
+                off = rng.normal(0.0, size * 0.6, 2)
+                rr = size * rng.uniform(0.5, 1.0)
+                centres.append((cx + off[0], cy, cz + off[1]))
+                radii.append((rr, rr * rng.uniform(0.55, 0.8), rr))
+        c = np.array(centres)
+        rad = np.array(radii)
+        v, n, col = meshes.ellipsoids(c, rad, np.tile([1.0, 1.0, 1.0], (len(c), 1)), rings=4, segs=9)
+        self._cloud_list = glGenLists(1)
+        glNewList(self._cloud_list, GL_COMPILE)
+        _draw_arrays(GL_TRIANGLES, v, None, col * 0.97)
+        glEndList()
+
+    def _draw_traffic(self, cam: np.ndarray, now: float) -> None:
+        """Cars on city streets and people on pavements, only near the camera."""
+        cam_agl = float(cam[1]) - terrain_height(float(cam[0]), float(cam[2]))
+        if len(self._car_params) and cam_agl < config.TRAFFIC_MAX_CAMERA_AGL:
+            P = self._car_params
+            L = self._car_lanes[P[:, 0].astype(int)]
+            frac = (P[:, 1] + now * P[:, 2] / np.maximum(1.0, L[:, 4])) % 1.0
+            x = L[:, 0] + (L[:, 2] - L[:, 0]) * frac
+            z = L[:, 1] + (L[:, 3] - L[:, 1]) * frac
+            near = _nearest(x, z, cam, config.TRAFFIC_DRAW_DIST, config.MAX_CARS_DRAWN)
+            if len(near):
+                x, z, L, cols = x[near], z[near], L[near], self._car_cols[near]
+                hdg = np.arctan2(L[:, 2] - L[:, 0], -(L[:, 3] - L[:, 1]))
+                y = terrain_height(x, z) + 0.15
+                k = len(x)
+                centres = np.concatenate([np.stack([x, y + 0.55, z], 1), np.stack([x, y + 1.25, z], 1)])
+                sizes = np.concatenate([np.tile([1.8, 0.8, 4.4], (k, 1)), np.tile([1.6, 0.6, 2.2], (k, 1))])
+                colours = np.concatenate([cols, np.tile([0.20, 0.28, 0.36], (k, 1))])
+                _draw_arrays(GL_QUADS, *meshes.oriented_boxes(centres, sizes, np.concatenate([-hdg, -hdg]), colours))
+        if len(self._ped_params) and cam_agl < config.PEOPLE_MAX_CAMERA_AGL:
+            P = self._ped_params
+            W = self._walks[P[:, 0].astype(int)]
+            # walk back and forth along the pavement
+            t = (P[:, 1] + now * P[:, 2] / np.maximum(1.0, W[:, 4])) % 2.0
+            frac = np.where(t < 1.0, t, 2.0 - t)
+            x = W[:, 0] + (W[:, 2] - W[:, 0]) * frac
+            z = W[:, 1] + (W[:, 3] - W[:, 1]) * frac
+            near = _nearest(x, z, cam, config.PEOPLE_DRAW_DIST, config.MAX_PEOPLE_DRAWN)
+            if len(near):
+                x, z, cols = x[near], z[near], self._ped_cols[near]
+                y = terrain_height(x, z) + 0.15
+                k = len(x)
+                bob = 0.04 * np.sin(now * 9.0 + P[near, 1] * 40.0)
+                centres = np.concatenate([np.stack([x, y + 0.42, z], 1), np.stack([x, y + 1.15 + bob, z], 1), np.stack([x, y + 1.62 + bob, z], 1)])
+                sizes = np.concatenate([np.tile([0.36, 0.84, 0.24], (k, 1)), np.tile([0.46, 0.62, 0.28], (k, 1)), np.tile([0.24, 0.26, 0.24], (k, 1))])
+                colours = np.concatenate([np.tile([0.18, 0.20, 0.30], (k, 1)), cols, np.tile([0.86, 0.68, 0.55], (k, 1))])
+                _draw_arrays(GL_QUADS, *meshes.oriented_boxes(centres, sizes, np.zeros(3 * k), colours))
 
     def _draw_quad_y(self, x0: float, x1: float, z0: float, z1: float, y: float) -> None:
         """Draw horizontal upward-facing quad spanning [x0..x1] and [z0..z1] (z0 > z1 or any)."""
@@ -510,8 +882,18 @@ class WorldRenderer:
     def _build_airport_list(self) -> None:
         self._airport_list = glGenLists(1)
         glNewList(self._airport_list, GL_COMPILE)
+        for ap in world.AIRPORTS:
+            glPushMatrix()
+            glTranslatef(ap.x, 0.0, ap.z)
+            self._emit_airport_geometry()
+            glPopMatrix()
+        glEndList()
 
+    def _emit_airport_geometry(self) -> None:
+        """One airport in runway-local coordinates (threshold at the origin, runway to -Z)."""
         hw = config.RUNWAY_WIDTH * 0.5
+        glEnable(GL_POLYGON_OFFSET_FILL)
+        glPolygonOffset(-2.0, -4.0)
         rlen = config.RUNWAY_LENGTH
 
         # Shoulders & parallel taxiway
@@ -561,7 +943,24 @@ class WorldRenderer:
         # Taxiway yellow centerline
         glColor3f(0.92, 0.78, 0.14)
         self._draw_quad_y(85.7, 86.3, -45.0, -rlen + 45.0, 0.09)
+
+        # Terminal apron
+        glColor3f(0.42, 0.43, 0.44)
+        self._draw_quad_y(96.0, 215.0, -760.0, -1040.0, 0.07)
         glEnd()
+        glDisable(GL_POLYGON_OFFSET_FILL)
+
+        # Terminal building with a glass front facing the runway
+        glColor3f(0.80, 0.82, 0.85)
+        _draw_box(260.0, 7.0, -900.0, 70.0, 14.0, 150.0)
+        glColor3f(0.25, 0.45, 0.62)
+        _draw_box(224.6, 7.5, -900.0, 0.6, 10.0, 140.0)
+        glColor3f(0.55, 0.57, 0.60)
+        _draw_box(260.0, 14.4, -900.0, 74.0, 0.8, 154.0)
+        # Jet bridges
+        glColor3f(0.70, 0.72, 0.75)
+        for bz in (-840.0, -900.0, -960.0):
+            _draw_box(212.0, 5.0, bz, 26.0, 3.2, 3.4)
 
         # Runway edge / threshold lights
         glDisable(GL_LIGHTING)
@@ -576,7 +975,7 @@ class WorldRenderer:
             _draw_box(float(lx), 0.35, -rlen - 0.5, 0.8, 0.7, 0.8)
         glEnable(GL_LIGHTING)
 
-        # Control Tower at TOWER_POS
+        # Control tower (TOWER_POS is relative to the runway threshold)
         tx, _ty, tz = config.TOWER_POS
         glColor3f(0.68, 0.70, 0.73)
         _draw_box(tx, 3.0, tz, 18.0, 6.0, 16.0)
@@ -604,183 +1003,249 @@ class WorldRenderer:
             glColor3f(0.22, 0.24, 0.28)
             _draw_box(hx - 18.1, 5.2, hz, 0.4, 10.4, 34.0)
 
-        glEndList()
+    # ------------------------------------------------------------------
+    # Aircraft models (body space: -Z nose, +X right wing, +Y up)
+    # ------------------------------------------------------------------
+    MODEL_PARTS = {
+        # Moving parts: (x, y, z, width, depth) for flaps / ailerons; elevator (y, z, span);
+        # rudder (y, z, height); gear (nose z, main x, main z, leg length); prop z or None;
+        # nav-light x; strobe (y, z)
+        "trainer": dict(flap=(1.75, -0.04, 0.52, 2.1, 0.42), ail=(4.05, 0.07, 0.48, 2.1, 0.34),
+                        elev=(0.24, 3.98, 3.5), rud=(0.95, 4.08, 1.32), gear=(-2.35, 1.35, -0.15, 1.0),
+                        prop=-3.62, nav=5.45, strobe=(1.72, 4.02)),
+        "aerobatic": dict(flap=(1.35, 0.06, 0.42, 1.6, 0.36), ail=(3.0, 0.12, 0.40, 1.9, 0.34),
+                          elev=(0.22, 3.30, 3.0), rud=(0.95, 3.40, 1.30), gear=(-2.0, 1.05, -0.4, 0.95),
+                          prop=-3.05, nav=4.15, strobe=(1.62, 3.36)),
+        "jet": dict(flap=(2.3, -0.12, 2.35, 2.4, 0.5), ail=(4.6, -0.02, 3.05, 1.8, 0.4),
+                    elev=(1.0, 6.05, 5.0), rud=(2.05, 6.35, 1.9), gear=(-4.6, 1.7, 1.2, 1.2),
+                    prop=None, nav=5.95, strobe=(3.2, 6.45)),
+    }
 
-    def _build_aircraft_body_list(self) -> None:
-        """Build static parts of the procedural aircraft in body space (-Z nose, +X right, +Y up)."""
-        self._aircraft_body_list = glGenLists(1)
-        glNewList(self._aircraft_body_list, GL_COMPILE)
+    @staticmethod
+    def _vertical(part):
+        """Turn a wing built along +X into a fin along +Y."""
+        v, n, c = part
+        return v[:, [1, 0, 2]], n[:, [1, 0, 2]], c
 
-        # Main fuselage core
-        glColor3f(0.93, 0.95, 0.97)
-        _draw_box(0.0, 0.0, -0.3, 1.15, 1.05, 3.6)
-        # Forward engine cowling
-        glColor3f(0.86, 0.88, 0.91)
-        _draw_box(0.0, -0.05, -2.55, 0.88, 0.82, 1.1)
-        # Nose cone
-        glColor3f(0.18, 0.28, 0.56)
-        _draw_box(0.0, -0.06, -3.25, 0.52, 0.50, 0.45)
+    @staticmethod
+    def _mirror(part):
+        v, n, c = part
+        v2 = v.copy()
+        n2 = n.copy()
+        v2[:, 0] *= -1.0
+        n2[:, 0] *= -1.0
+        # flip winding so faces stay front-facing
+        v2 = v2.reshape(-1, 3, 3)[:, ::-1].reshape(-1, 3)
+        n2 = n2.reshape(-1, 3, 3)[:, ::-1].reshape(-1, 3)
+        c2 = c.reshape(-1, 3, 3)[:, ::-1].reshape(-1, 3)
+        return v2, n2, c2
 
-        # Racing accent stripes along fuselage sides
-        glColor3f(0.14, 0.38, 0.82)
-        _draw_box(0.59, 0.02, -0.4, 0.03, 0.18, 3.4)
-        _draw_box(-0.59, 0.02, -0.4, 0.03, 0.18, 3.4)
+    @staticmethod
+    def _offset(part, dx=0.0, dy=0.0, dz=0.0):
+        v, n, c = part
+        return v + np.array([dx, dy, dz], np.float32), n, c
 
-        # Tapered aft tailboom
-        glColor3f(0.90, 0.92, 0.95)
-        _draw_box(0.0, 0.06, 2.35, 0.72, 0.72, 1.9)
-        _draw_box(0.0, 0.10, 3.65, 0.42, 0.48, 1.0)
+    def _model_trainer(self):
+        white = (0.94, 0.95, 0.97)
+        blue = (0.14, 0.34, 0.78)
 
-        # Main wings (inboard + outboard panels with subtle dihedral)
-        glColor3f(0.93, 0.95, 0.97)
-        # Right wing
-        _draw_tapered_wing_panel(0.55, 5.35, -0.10, 0.12, -1.05, 0.55, -0.55, 0.45, 0.18, 0.09)
-        # Left wing
-        _draw_tapered_wing_panel(-5.35, -0.55, 0.12, -0.10, -0.55, 0.45, -1.05, 0.55, 0.09, 0.18)
+        def livery(z, a):
+            if z < -3.25:
+                return (0.12, 0.20, 0.45)
+            s = math.sin(a)
+            if -0.18 < s < 0.06:
+                return blue
+            return white if s > -0.6 else (0.82, 0.84, 0.88)
 
-        # Wingtip accent caps
-        glColor3f(0.85, 0.18, 0.18)
-        _draw_box(5.40, 0.14, -0.05, 0.18, 0.14, 1.0)
-        _draw_box(-5.40, 0.14, -0.05, 0.18, 0.14, 1.0)
+        body = meshes.loft(
+            [(-3.6, -0.06, 0.05, 0.05), (-3.45, -0.06, 0.30, 0.30), (-3.2, -0.05, 0.46, 0.44), (-2.5, -0.02, 0.55, 0.52),
+             (-1.5, 0.03, 0.60, 0.58), (-0.3, 0.05, 0.60, 0.56), (1.2, 0.09, 0.42, 0.42), (2.6, 0.15, 0.26, 0.28),
+             (3.9, 0.21, 0.12, 0.15), (4.2, 0.22, 0.03, 0.05)], white, segs=16, color_fn=livery)
+        canopy = meshes.loft(
+            [(-1.75, 0.44, 0.04, 0.03), (-1.3, 0.50, 0.40, 0.30), (-0.4, 0.53, 0.46, 0.36), (0.5, 0.48, 0.34, 0.24), (1.1, 0.42, 0.04, 0.03)],
+            (0.16, 0.32, 0.48), segs=12)
+        wing_r = meshes.wing(0.5, 5.35, -1.05, 0.55, -0.55, 0.45, -0.12, 0.14, 0.24, 0.10, white)
+        tip_r = meshes.wing(5.3, 5.45, -0.6, 0.45, -0.5, 0.4, 0.14, 0.15, 0.12, 0.08, (0.85, 0.18, 0.18))
+        stab_r = meshes.wing(0.15, 1.95, 3.25, 3.95, 3.55, 4.05, 0.22, 0.25, 0.10, 0.06, white)
+        fin = self._vertical(meshes.wing(0.2, 1.7, 2.75, 4.05, 3.45, 4.10, 0.0, 0.0, 0.16, 0.08, blue))
+        return meshes.concat(body, canopy, wing_r, self._mirror(wing_r), tip_r, self._mirror(tip_r), stab_r, self._mirror(stab_r), fin)
 
-        # Horizontal stabilizer
-        glColor3f(0.90, 0.92, 0.95)
-        _draw_tapered_wing_panel(0.20, 1.95, 0.22, 0.25, 3.25, 3.95, 3.55, 4.05, 0.10, 0.06)
-        _draw_tapered_wing_panel(-1.95, -0.20, 0.25, 0.22, 3.55, 4.05, 3.25, 3.95, 0.06, 0.10)
+    def _model_aerobatic(self):
+        red = (0.86, 0.12, 0.12)
+        white = (0.96, 0.96, 0.96)
 
-        # Vertical tail fin
-        glColor3f(0.16, 0.36, 0.78)
-        glBegin(GL_QUADS)
-        # Left side
-        glNormal3f(-1, 0, 0)
-        glVertex3f(-0.07, 0.25, 2.75)
-        glVertex3f(-0.07, 0.25, 4.05)
-        glVertex3f(-0.05, 1.65, 4.10)
-        glVertex3f(-0.05, 1.65, 3.45)
-        # Right side
-        glNormal3f(1, 0, 0)
-        glVertex3f(0.07, 0.25, 4.05)
-        glVertex3f(0.07, 0.25, 2.75)
-        glVertex3f(0.05, 1.65, 3.45)
-        glVertex3f(0.05, 1.65, 4.10)
-        # Top cap
-        glNormal3f(0, 1, 0)
-        glVertex3f(-0.05, 1.65, 4.10)
-        glVertex3f(0.05, 1.65, 4.10)
-        glVertex3f(0.05, 1.65, 3.45)
-        glVertex3f(-0.05, 1.65, 3.45)
-        # Leading edge
-        glNormal3f(0, 0.3, -1)
-        glVertex3f(-0.07, 0.25, 2.75)
-        glVertex3f(-0.05, 1.65, 3.45)
-        glVertex3f(0.05, 1.65, 3.45)
-        glVertex3f(0.07, 0.25, 2.75)
-        glEnd()
+        def livery(z, a):
+            if z < -2.75:
+                return (0.95, 0.95, 0.95)
+            band = (int((z + 3.0) / 0.55) % 2 == 0) and math.sin(a) > -0.2
+            return white if band else red
 
-        # Cockpit canopy (translucent tinted glass)
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-        glColor4f(0.14, 0.38, 0.62, 0.78)
-        _draw_box(0.0, 0.74, -0.75, 0.88, 0.56, 1.95)
-        glDisable(GL_BLEND)
+        body = meshes.loft(
+            [(-3.0, 0.0, 0.05, 0.05), (-2.85, 0.0, 0.30, 0.30), (-2.6, 0.02, 0.44, 0.44), (-1.8, 0.05, 0.50, 0.50),
+             (-0.6, 0.08, 0.50, 0.48), (0.8, 0.12, 0.34, 0.36), (2.2, 0.18, 0.18, 0.22), (3.35, 0.24, 0.08, 0.12), (3.55, 0.25, 0.02, 0.04)],
+            red, segs=16, color_fn=livery)
+        canopy = meshes.loft(
+            [(-1.35, 0.46, 0.04, 0.03), (-0.9, 0.52, 0.36, 0.30), (-0.2, 0.56, 0.38, 0.34), (0.5, 0.50, 0.26, 0.20), (1.0, 0.44, 0.04, 0.03)],
+            (0.12, 0.14, 0.18), segs=12)
+        wing_r = meshes.wing(0.45, 4.0, -0.95, 0.65, -0.55, 0.45, 0.08, 0.10, 0.30, 0.16, red)
+        stab_r = meshes.wing(0.12, 1.6, 2.65, 3.25, 2.9, 3.35, 0.22, 0.24, 0.10, 0.06, white)
+        fin = self._vertical(meshes.wing(0.2, 1.65, 2.3, 3.4, 2.95, 3.5, 0.0, 0.0, 0.16, 0.08, red))
+        return meshes.concat(body, canopy, wing_r, self._mirror(wing_r), stab_r, self._mirror(stab_r), fin)
 
-        glEndList()
+    def _model_jet(self):
+        light = (0.90, 0.92, 0.94)
+        grey = (0.42, 0.47, 0.54)
+
+        def livery(z, a):
+            if z < -6.3:
+                return (0.18, 0.20, 0.24)
+            s = math.sin(a)
+            if s < -0.35:
+                return grey
+            if -0.05 < s < 0.08 and z < 3.0:
+                return (0.10, 0.36, 0.70)
+            return light
+
+        body = meshes.loft(
+            [(-7.0, -0.05, 0.03, 0.03), (-6.6, -0.03, 0.28, 0.26), (-5.8, 0.0, 0.62, 0.58), (-4.5, 0.05, 0.86, 0.80),
+             (-2.0, 0.08, 0.92, 0.86), (2.0, 0.10, 0.90, 0.84), (4.5, 0.20, 0.66, 0.66), (6.0, 0.35, 0.34, 0.40), (6.7, 0.42, 0.06, 0.10)],
+            light, segs=18, color_fn=livery)
+        canopy = meshes.loft(
+            [(-5.7, 0.52, 0.04, 0.03), (-5.2, 0.62, 0.48, 0.30), (-4.4, 0.70, 0.56, 0.36), (-3.6, 0.66, 0.40, 0.24), (-3.1, 0.60, 0.04, 0.03)],
+            (0.10, 0.16, 0.24), segs=12)
+        wing_r = meshes.wing(0.7, 5.9, -0.6, 2.6, 2.7, 3.7, -0.25, 0.05, 0.36, 0.12, light)
+        nacelle = meshes.loft(
+            [(1.8, 0.0, 0.05, 0.05), (2.0, 0.0, 0.42, 0.42), (2.6, 0.0, 0.48, 0.48), (4.8, 0.0, 0.44, 0.44), (5.5, 0.0, 0.34, 0.34)],
+            grey, segs=14)
+        nac_r = self._offset(nacelle, 1.35, 0.55, 0.0)
+        stab_r = meshes.wing(0.3, 3.0, 5.0, 6.3, 6.2, 6.8, 0.42, 0.55, 0.16, 0.08, light)
+        fin = self._vertical(meshes.wing(0.4, 3.1, 4.4, 6.6, 6.0, 6.9, 0.0, 0.0, 0.22, 0.10, (0.10, 0.36, 0.70)))
+        return meshes.concat(body, canopy, wing_r, self._mirror(wing_r), nac_r, self._mirror(nac_r), stab_r, self._mirror(stab_r), fin)
+
+    def _build_aircraft_models(self) -> None:
+        for name, builder in (("trainer", self._model_trainer), ("aerobatic", self._model_aerobatic), ("jet", self._model_jet)):
+            v, n, c = builder()
+            lst = glGenLists(1)
+            glNewList(lst, GL_COMPILE)
+            glDisable(GL_CULL_FACE)  # thin surfaces should show from both sides
+            _draw_arrays(GL_TRIANGLES, v, n, c)
+            glEnable(GL_CULL_FACE)
+            glEndList()
+            self._model_lists[name] = lst
 
     def _draw_dynamic_aircraft(self, state: AircraftState, now: float) -> None:
         R_wb = quat_to_matrix(state.quat)
         mat4 = np.eye(4, dtype=np.float32)
         mat4[:3, :3] = R_wb.astype(np.float32)
         mat4[:3, 3] = state.pos.astype(np.float32)
+        parts = self.MODEL_PARTS.get(self.aircraft_model, self.MODEL_PARTS["trainer"])
 
         glPushMatrix()
         glMultMatrixf(mat4.T.flatten())
 
-        # Static fuselage, wings, canopy
-        glCallList(self._aircraft_body_list)
+        glCallList(self._model_lists.get(self.aircraft_model, self._model_lists["trainer"]))
 
-        # Articulated Flaps (inboard trailing edge, deflect down +Z/+Y hinge)
-        flap_deg = float(state.flaps_deg)
+        # Flaps (inboard trailing edge)
+        fx, fy, fz, fw, fd = parts["flap"]
         glColor3f(0.76, 0.79, 0.84)
         for sign in (-1.0, 1.0):
             glPushMatrix()
-            glTranslatef(sign * 1.75, -0.04, 0.52)
-            glRotatef(flap_deg, 1.0, 0.0, 0.0)  # +X rotation lowers trailing edge (+Z)
-            _draw_box(0.0, 0.0, 0.22, 2.1, 0.07, 0.42)
+            glTranslatef(sign * fx, fy, fz)
+            glRotatef(float(state.flaps_deg), 1.0, 0.0, 0.0)
+            _draw_box(0.0, 0.0, fd * 0.5, fw, 0.07, fd)
             glPopMatrix()
 
-        # Articulated Ailerons (outboard trailing edge, roll right -> right aileron UP, left DOWN)
+        # Ailerons (roll right -> right aileron up)
+        ax, ay, az, aw, ad = parts["ail"]
         ail_deg = state.aileron_deflection * 20.0
         glColor3f(0.84, 0.25, 0.22)
         for sign in (-1.0, 1.0):
             glPushMatrix()
-            glTranslatef(sign * 4.05, 0.07, 0.48)
+            glTranslatef(sign * ax, ay, az)
             glRotatef(-sign * ail_deg, 1.0, 0.0, 0.0)
-            _draw_box(0.0, 0.0, 0.18, 2.1, 0.06, 0.34)
+            _draw_box(0.0, 0.0, ad * 0.5, aw, 0.06, ad)
             glPopMatrix()
 
-        # Articulated Elevator (pitch up -> trailing edge UP -> negative X rotation)
-        elev_deg = -state.elevator_deflection * 22.0
-        glColor3f(0.84, 0.25, 0.22)
+        # Elevator (pitch up -> trailing edge up)
+        ey, ez, espan = parts["elev"]
         glPushMatrix()
-        glTranslatef(0.0, 0.24, 3.98)
-        glRotatef(elev_deg, 1.0, 0.0, 0.0)
-        _draw_box(0.0, 0.0, 0.18, 3.5, 0.06, 0.35)
+        glTranslatef(0.0, ey, ez)
+        glRotatef(-state.elevator_deflection * 22.0, 1.0, 0.0, 0.0)
+        _draw_box(0.0, 0.0, 0.18, espan, 0.06, 0.35)
         glPopMatrix()
 
-        # Articulated Rudder (yaw right -> trailing edge right (+X) -> negative Y rotation)
-        rud_deg = -state.rudder_deflection * 24.0
+        # Rudder (yaw right -> trailing edge right)
+        ry, rz, rh = parts["rud"]
         glColor3f(0.86, 0.88, 0.92)
         glPushMatrix()
-        glTranslatef(0.0, 0.95, 4.08)
-        glRotatef(rud_deg, 0.0, 1.0, 0.0)
-        _draw_box(0.0, 0.0, 0.22, 0.07, 1.32, 0.42)
+        glTranslatef(0.0, ry, rz)
+        glRotatef(-state.rudder_deflection * 24.0, 0.0, 1.0, 0.0)
+        _draw_box(0.0, 0.0, 0.22, 0.07, rh, 0.42)
         glPopMatrix()
 
-        # Retractable Landing Gear (animated with state.gear_pos and suspension_compression)
+        # Retractable landing gear
         if state.gear_pos > 0.02:
+            nz, mx, mz, leg = parts["gear"]
             retract_angle = (1.0 - state.gear_pos) * 92.0
             comp_y = state.suspension_compression * 0.75
-
-            # Nose gear
             glPushMatrix()
-            glTranslatef(0.0, -0.45 + comp_y * 0.5, -2.35)
+            glTranslatef(0.0, -0.45 + comp_y * 0.5, nz)
             glRotatef(-retract_angle, 1.0, 0.0, 0.0)
             glColor3f(0.32, 0.34, 0.38)
-            _draw_box(0.0, -0.45, 0.0, 0.10, 0.90, 0.10)
+            _draw_box(0.0, -0.45 * leg, 0.0, 0.10, 0.90 * leg, 0.10)
             glColor3f(0.10, 0.10, 0.12)
-            _draw_box(0.0, -0.94, 0.0, 0.20, 0.42, 0.42)
+            _draw_box(0.0, -0.94 * leg, 0.0, 0.20, 0.42, 0.42)
             glPopMatrix()
-
-            # Main gear (left & right)
             for sign in (-1.0, 1.0):
                 glPushMatrix()
-                glTranslatef(sign * 1.35, -0.25 + comp_y, -0.15)
+                glTranslatef(sign * mx, -0.25 + comp_y, mz)
                 glRotatef(sign * retract_angle, 0.0, 0.0, 1.0)
                 glColor3f(0.32, 0.34, 0.38)
-                _draw_box(0.0, -0.52, 0.0, 0.12, 1.05, 0.12)
+                _draw_box(0.0, -0.52 * leg, 0.0, 0.12, 1.05 * leg, 0.12)
                 glColor3f(0.10, 0.10, 0.12)
-                _draw_box(sign * 0.12, -1.10, 0.0, 0.24, 0.54, 0.54)
+                _draw_box(sign * 0.12, -1.10 * leg, 0.0, 0.24, 0.54, 0.54)
                 glPopMatrix()
 
-        # Spinning propeller disc & blades
         glDisable(GL_LIGHTING)
-        prop_angle = (now * (450.0 + 1800.0 * state.throttle)) % 360.0
-        glPushMatrix()
-        glTranslatef(0.0, -0.05, -3.52)
-        glRotatef(prop_angle, 0.0, 0.0, 1.0)
-        glColor3f(0.16, 0.16, 0.18)
-        _draw_box(0.0, 0.0, 0.0, 1.95, 0.10, 0.04)
-        _draw_box(0.0, 0.0, 0.0, 0.10, 1.95, 0.04)
-        glPopMatrix()
+        # Propeller: two blades plus a faint blur disc when spinning fast
+        if parts["prop"] is not None:
+            prop_angle = (now * (450.0 + 1800.0 * state.throttle)) % 360.0
+            glPushMatrix()
+            glTranslatef(0.0, -0.05, parts["prop"])
+            glRotatef(prop_angle, 0.0, 0.0, 1.0)
+            glColor3f(0.16, 0.16, 0.18)
+            _draw_box(0.0, 0.0, 0.0, 1.95, 0.12, 0.04)
+            glPopMatrix()
+            if state.throttle > 0.15:
+                glEnable(GL_BLEND)
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+                glColor4f(0.2, 0.2, 0.22, 0.18)
+                glBegin(GL_TRIANGLE_FAN)
+                glVertex3f(0.0, -0.05, parts["prop"] - 0.02)
+                for k in range(25):
+                    a = 2.0 * math.pi * k / 24
+                    glVertex3f(0.98 * math.cos(a), -0.05 + 0.98 * math.sin(a), parts["prop"] - 0.02)
+                glEnd()
+                glDisable(GL_BLEND)
+        else:
+            # Jet exhaust glow scales with throttle
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glColor4f(1.0, 0.55, 0.2, 0.25 + 0.6 * state.throttle)
+            for sign in (-1.0, 1.0):
+                _draw_box(sign * 1.35, 0.55, 5.55, 0.5, 0.5, 0.15)
+            glDisable(GL_BLEND)
 
         # Wingtip navigation lights & blinking tail strobe
+        nav = parts["nav"]
         glColor3f(1.0, 0.12, 0.12)
-        _draw_box(-5.45, 0.16, -0.2, 0.18, 0.18, 0.18)
+        _draw_box(-nav, 0.16, -0.2 if parts["prop"] is not None else 3.2, 0.18, 0.18, 0.18)
         glColor3f(0.12, 1.0, 0.25)
-        _draw_box(5.45, 0.16, -0.2, 0.18, 0.18, 0.18)
+        _draw_box(nav, 0.16, -0.2 if parts["prop"] is not None else 3.2, 0.18, 0.18, 0.18)
         if (now % 1.2) < 0.12:
+            sy, sz = parts["strobe"]
             glColor3f(1.0, 1.0, 1.0)
-            _draw_box(0.0, 1.72, 4.02, 0.20, 0.20, 0.20)
+            _draw_box(0.0, sy, sz, 0.20, 0.20, 0.20)
         glEnable(GL_LIGHTING)
 
         glPopMatrix()
@@ -790,24 +1255,28 @@ class WorldRenderer:
         agl = float(state.pos[1]) - gnd_y
         if 0.0 <= agl < 120.0:
             alpha = max(0.05, 0.42 * (1.0 - agl / 120.0))
+            span = parts["nav"]
             glDisable(GL_LIGHTING)
             glEnable(GL_BLEND)
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glEnable(GL_POLYGON_OFFSET_FILL)
+            glPolygonOffset(-3.0, -6.0)
             glColor4f(0.04, 0.05, 0.06, alpha)
             glPushMatrix()
             glTranslatef(float(state.pos[0]), gnd_y + 0.14, float(state.pos[2]))
             glRotatef(state.heading_deg * -1.0, 0.0, 1.0, 0.0)
             glBegin(GL_QUADS)
-            glVertex3f(-5.4, 0.0, 0.6)
-            glVertex3f(5.4, 0.0, 0.6)
-            glVertex3f(5.4, 0.0, -0.9)
-            glVertex3f(-5.4, 0.0, -0.9)
+            glVertex3f(-span, 0.0, 0.6)
+            glVertex3f(span, 0.0, 0.6)
+            glVertex3f(span, 0.0, -0.9)
+            glVertex3f(-span, 0.0, -0.9)
             glVertex3f(-0.7, 0.0, 4.1)
             glVertex3f(0.7, 0.0, 4.1)
             glVertex3f(0.7, 0.0, -3.4)
             glVertex3f(-0.7, 0.0, -3.4)
             glEnd()
             glPopMatrix()
+            glDisable(GL_POLYGON_OFFSET_FILL)
             glDisable(GL_BLEND)
             glEnable(GL_LIGHTING)
 
@@ -842,55 +1311,52 @@ class WorldRenderer:
         glPopMatrix()
 
     def _draw_papi_lights(self, state: AircraftState, cam_pos: np.ndarray) -> None:
-        """Render the 4-light PAPI glide-slope array near the touchdown zone."""
+        """4-light PAPI glide-slope arrays beside each nearby runway's touchdown zone."""
         glDisable(GL_LIGHTING)
         glDisable(GL_FOG)
-
-        # Approach distance along runway axis south of PAPI_Z
-        dz = max(1.0, float(state.pos[2]) - config.PAPI_Z)
-        elev_deg = math.degrees(math.atan2(max(0.0, float(state.pos[1])), dz))
-
-        for i, thresh_deg in enumerate(config.PAPI_LIGHT_ANGLES_DEG):
-            lx = config.PAPI_X - i * 7.0
-            lz = config.PAPI_Z
-            ly = 1.6
-
-            # Light housing box
-            glColor3f(0.12, 0.12, 0.14)
-            _draw_box(lx, 0.8, lz, 2.2, 1.5, 2.0)
-
-            is_white = elev_deg >= thresh_deg
-            if is_white:
-                glColor3f(1.0, 0.98, 0.92)
-            else:
-                glColor3f(1.0, 0.12, 0.10)
-
-            # Scale glow size with distance so PAPI stays legible from 3+ NM out
-            dist = float(np.linalg.norm(cam_pos - np.array([lx, ly, lz])))
-            glow = max(0.85, min(9.5, dist * 0.0022))
-            _draw_box(lx, ly, lz + 0.8, glow * 1.4, glow * 1.1, glow * 0.6)
-
+        for ap in world.AIRPORTS:
+            if math.hypot(cam_pos[0] - ap.x, cam_pos[2] - ap.z) > 16000.0:
+                continue
+            # Elevation angle of the aircraft seen from the PAPI bar
+            dz = max(1.0, float(state.pos[2]) - (ap.z + config.PAPI_Z))
+            elev_deg = math.degrees(math.atan2(max(0.0, float(state.pos[1])), dz))
+            for i, thresh_deg in enumerate(config.PAPI_LIGHT_ANGLES_DEG):
+                lx = ap.x + config.PAPI_X - i * 7.0
+                lz = ap.z + config.PAPI_Z
+                ly = 1.6
+                glColor3f(0.12, 0.12, 0.14)
+                _draw_box(lx, 0.8, lz, 2.2, 1.5, 2.0)
+                if elev_deg >= thresh_deg:
+                    glColor3f(1.0, 0.98, 0.92)
+                else:
+                    glColor3f(1.0, 0.12, 0.10)
+                # Scale glow size with distance so PAPI stays legible from 3+ NM out
+                dist = float(np.linalg.norm(cam_pos - np.array([lx, ly, lz])))
+                glow = max(0.85, min(9.5, dist * 0.0022))
+                _draw_box(lx, ly, lz + 0.8, glow * 1.4, glow * 1.1, glow * 0.6)
         glEnable(GL_FOG)
         glEnable(GL_LIGHTING)
 
     def _draw_tower_beacon(self, now: float) -> None:
-        tx, _ty, tz = config.TOWER_POS
         if (now % 1.4) < 0.45:
+            tx, _ty, tz = config.TOWER_POS
             glDisable(GL_LIGHTING)
             glDisable(GL_FOG)
             glColor3f(1.0, 0.15, 0.12)
-            _draw_box(tx, 35.3, tz, 0.9, 0.9, 0.9)
+            for ap in world.AIRPORTS:
+                _draw_box(ap.x + tx, 35.3, ap.z + tz, 0.9, 0.9, 0.9)
             glEnable(GL_FOG)
             glEnable(GL_LIGHTING)
 
-    def _draw_waypoint_rings(self, state: AircraftState, now: float) -> None:
+    def _draw_waypoint_rings(self, state: AircraftState, now: float, rings) -> None:
         glDisable(GL_LIGHTING)
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glEnable(GL_LINE_SMOOTH)
 
         segs = 24
-        for idx, (wx, wy, wz, wh_deg, rad) in enumerate(config.WAYPOINT_RINGS):
+        next_idx = next((i for i in range(len(rings)) if i not in state.waypoints_passed), -1)
+        for idx, (wx, wy, wz, wh_deg, rad) in enumerate(rings):
             passed = idx in state.waypoints_passed
             glPushMatrix()
             glTranslatef(wx, wy, wz)
@@ -899,6 +1365,9 @@ class WorldRenderer:
 
             if passed:
                 glColor4f(0.25, 0.95, 0.45, 0.45)
+            elif idx == next_idx:
+                pulse = 0.75 + 0.25 * math.sin(now * 6.0)
+                glColor4f(1.0, 0.75, 0.15, pulse)
             else:
                 pulse = 0.68 + 0.25 * math.sin(now * 3.2 + idx)
                 glColor4f(0.15, 0.90, 1.0, pulse)
@@ -988,8 +1457,10 @@ class WorldRenderer:
 
         return self.cam_pos.copy(), self.cam_look.copy(), np.array([0.0, 1.0, 0.0])
 
-    def render(self, state: AircraftState, dt: float) -> None:
-        """Render the complete 3D scene."""
+    def render(self, state: AircraftState, dt: float, rings=None) -> None:
+        """Render the complete 3D scene. rings: the active waypoint rings to draw."""
+        if rings is None:
+            rings = config.WAYPOINT_RINGS
         now = time.perf_counter()
 
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
@@ -1028,12 +1499,21 @@ class WorldRenderer:
         # Restore sun directional light in world space
         glLightfv(GL_LIGHT0, GL_POSITION, (0.45, 0.65, -0.60, 0.0))
 
-        # 2. Terrain, Airport, Tower Beacon, PAPI, Waypoints
+        # 2. Terrain, airports, cities, trees, traffic, PAPI, waypoints
         glCallList(self._terrain_list)
         glCallList(self._airport_list)
+        glCallList(self._city_list)
+        glCallList(self._tree_list)
+        self._draw_traffic(eye, now)
         self._draw_tower_beacon(now)
         self._draw_papi_lights(state, eye)
-        self._draw_waypoint_rings(state, now)
+
+        # Clouds: unlit soft white, fogged with distance
+        glDisable(GL_LIGHTING)
+        glCallList(self._cloud_list)
+        glEnable(GL_LIGHTING)
+
+        self._draw_waypoint_rings(state, now, rings)
 
         # 3. Aircraft (skip full aircraft body in Cockpit mode so canopy doesn't clip camera)
         if self.camera_mode_idx != 1:

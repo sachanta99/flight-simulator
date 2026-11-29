@@ -7,12 +7,30 @@ WINDOW_WIDTH = 1280
 WINDOW_HEIGHT = 720
 WINDOW_TITLE = "Skyline 3D Flight Simulator"
 TARGET_FPS = 60
+MAX_FPS = 240  # frame cap used only when vsync is unavailable
 PHYSICS_HZ = 60
 PHYSICS_DT = 1.0 / PHYSICS_HZ
 
 FOV_DEG = 62.0
-NEAR_CLIP = 0.35
-FAR_CLIP = 24000.0
+NEAR_CLIP = 0.5
+FAR_CLIP = 60000.0
+FOG_START = 7000.0  # haze begins (m)
+FOG_END = 42000.0  # fully hazed out (m)
+
+# World detail
+GROUND_DETAIL_TILE_M = 1600.0  # one repeat of the field-patchwork ground texture
+GROUND_FINE_TILE_M = 150.0  # one repeat of the fine ground speckle (gives height cues)
+TERRAIN_GRID = (340, 364)  # terrain mesh vertices (x, z) over the whole map
+TREE_CANDIDATES = 90000  # random tree spots tried; about a third end up as trees
+CLOUD_COUNT = 90
+CAR_SPACING_M = 90.0  # one car per this many metres of lane
+PEDESTRIAN_SPACING_M = 35.0
+TRAFFIC_DRAW_DIST = 2500.0  # cars are drawn within this distance of the camera...
+MAX_CARS_DRAWN = 450  # ...but only the nearest ones, to keep the frame rate up
+TRAFFIC_MAX_CAMERA_AGL = 1500.0  # cars are too small to see from higher up
+PEOPLE_DRAW_DIST = 600.0
+MAX_PEOPLE_DRAWN = 250
+PEOPLE_MAX_CAMERA_AGL = 400.0
 
 # ---------------------------------------------------------------------------
 # Unit Conversions
@@ -91,6 +109,10 @@ YAW_AUTHORITY = 1.65
 YAW_DAMPING = 2.45
 WEATHERCOCK_STABILITY = 1.75
 
+# Keyboard inputs ramp like a real stick instead of snapping to full deflection
+KEY_RAMP_RATE = 3.0  # stick travel per second while a key is held (full deflection in ~0.33 s)
+KEY_CENTER_RATE = 6.0  # faster return to centre when the key is released
+
 # Elevator trim: a steady nose-up/down bias added to the pitch input. Hands-off, the aircraft
 # settles at the angle of attack where trim balances AOA_PITCH_STABILITY.
 TRIM_SLEW_RATE = 0.25  # trim units per second while a trim key is held
@@ -138,7 +160,7 @@ PAPI_Z = -300.0
 PAPI_GLIDESLOPE_DEG = 3.0
 PAPI_LIGHT_ANGLES_DEG = (2.50, 2.83, 3.17, 3.50)
 
-TOWER_POS = (115.0, 28.0, -900.0)
+TOWER_POS = (115.0, 28.0, -900.0)  # relative to each runway threshold
 
 # Sky waypoint rings: (x, y, z, heading_deg, radius). A ring counts when the aircraft
 # crosses its plane within radius * WAYPOINT_CAPTURE_SCALE of the centre.
