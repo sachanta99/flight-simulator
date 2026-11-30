@@ -93,7 +93,12 @@
     constructor() {
       this.physics = new SF.FlightPhysics();
       this.autopilot = new SF.Autopilot();
+      // time of day: ?tod=day|golden|sunset, else the last choice, else golden hour
+      let tod = params.get("tod");
+      if (!tod) { try { tod = localStorage.getItem("sf.tod"); } catch (e) { tod = null; } }
+      SF.timeOfDay = SF.TIME_OF_DAY[tod] ? tod : "golden";
       this.world = new SF.World3D($("view"));
+      this.updateTodButtons();
       this.hud = new SF.HUD($("hud"));
       this.appState = "menu"; // menu | flying
       this.paused = false;
@@ -161,6 +166,7 @@
           if (e.code === "Digit1" || e.code === "Enter") this.begin("free");
           if (e.code === "Digit2") this.begin("approach");
           if (e.code === "Digit3") this.begin("demo");
+          if (e.code === "KeyN") this.cycleTimeOfDay();
           return;
         }
         const ph = this.physics;
@@ -168,6 +174,7 @@
           case "Escape": case "KeyP": this.paused = !this.paused; this.showOverlay(this.paused ? "pause" : null); break;
           case "KeyR": this.restart(); break;
           case "KeyM": if (this.paused || ph.state.scorecard) this.toMenu(); else audio.muted = !audio.muted; break;
+          case "KeyN": this.cycleTimeOfDay(); break;
           case "KeyC": this.world.cameraMode = (this.world.cameraMode + 1) % 3; this.world.resetCamera(); break;
           case "KeyG": if (!this.demo) ph.toggleGear(); break;
           case "KeyF": if (!this.demo) ph.cycleFlaps(); break;
@@ -192,6 +199,19 @@
       window.addEventListener("wheel", (e) => { const o = this.world.orbit; o.dist = clamp(o.dist * (e.deltaY > 0 ? 1.1 : 0.9), 10, 400); }, { passive: true });
     }
 
+    cycleTimeOfDay() {
+      const names = Object.keys(SF.TIME_OF_DAY);
+      const next = names[(names.indexOf(this.world.timeOfDay) + 1) % names.length];
+      this.world.setTimeOfDay(next);
+      try { localStorage.setItem("sf.tod", next); } catch (e) { /* storage unavailable */ }
+      this.updateTodButtons();
+    }
+
+    updateTodButtons() {
+      const label = SF.TIME_OF_DAY[this.world.timeOfDay].label;
+      document.querySelectorAll('[data-action="tod"]').forEach((b) => (b.textContent = `Sky: ${label} (N)`));
+    }
+
     bindMenus() {
       document.querySelectorAll("[data-action]").forEach((b) => b.addEventListener("click", () => {
         const a = b.dataset.action;
@@ -200,6 +220,7 @@
         if (a === "restart") this.restart();
         if (a === "menu") this.toMenu();
         if (a === "wind") { const ph = this.physics; ph.windSpeedKts = (ph.windSpeedKts + 5) % 30; b.textContent = `Wind: ${ph.windSpeedKts} kt`; }
+        if (a === "tod") this.cycleTimeOfDay();
         if (a === "mute") { audio.muted = !audio.muted; b.textContent = audio.muted ? "Sound: off" : "Sound: on"; }
       }));
     }

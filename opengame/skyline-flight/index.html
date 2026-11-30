@@ -15,10 +15,12 @@
   .overlay.show { display: grid; }
   .card { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; background: var(--panel); border: 2px solid var(--green); border-radius: 6px; padding: 24px 28px; box-shadow: 0 10px 40px rgba(0,0,0,0.5); }
   h1 { margin: 0 0 4px; color: var(--green); text-align: center; letter-spacing: 2px; font-size: clamp(22px, 4vw, 32px); }
+  #menu h1 { font-family: "Trebuchet MS", "Segoe UI", sans-serif; font-style: italic; font-weight: 900; font-size: clamp(32px, 6vw, 50px); letter-spacing: 1px; background: linear-gradient(90deg, #ffd36e, #ff7a59 35%, #ff4f9a 65%, #7ad8ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .sub { text-align: center; color: var(--dim); font-size: 13px; margin-bottom: 18px; letter-spacing: 1px; }
   button { width: 100%; display: block; margin: 8px 0 2px; padding: 12px; font: 700 17px inherit; font-family: inherit; color: var(--green); background: rgba(10, 30, 22, 0.7); border: 1.5px solid var(--dim); border-radius: 4px; cursor: pointer; letter-spacing: 1px; }
   button:hover, button:focus-visible { border-color: var(--green); background: rgba(30, 80, 50, 0.6); outline: none; }
   button.amber { color: var(--amber); } button.cyan { color: var(--cyan); }
+  button.sky { color: #ffb27a; border-color: #8a5a3a; font-size: 14px; padding: 8px; margin-top: 14px; }
   .hint { color: #b9c9c4; font-size: 12px; text-align: center; margin-bottom: 6px; }
   .keys { margin-top: 16px; border: 1px solid var(--dim); border-radius: 4px; padding: 10px 12px; font-size: 12.5px; color: #cfe; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 3px 14px; }
   .keys b { color: var(--green); font-weight: 600; }
@@ -45,12 +47,13 @@
     <div class="hint">3 NM out at 1,500 ft · 14 kt crosswind · land on the 3° PAPI glideslope</div>
     <button class="cyan" data-action="demo">3. DEMO FLIGHT (AUTOPILOT)</button>
     <div class="hint">Watch a takeoff, the full circuit and a landing · Space for 2x speed</div>
+    <button class="sky" data-action="tod">Sky: Golden hour (N)</button>
     <div class="keys">
       <div><b>W/S, ↓/↑</b> pitch</div><div><b>A/D, ←/→</b> roll</div>
       <div><b>Q/E</b> rudder</div><div><b>Shift/Ctrl</b> throttle</div>
       <div><b>[ / ]</b> trim · <b>T</b> auto-trim</div><div><b>G</b> gear · <b>F</b> flaps</div>
       <div><b>B</b> brakes / airbrake</div><div><b>C</b> camera (drag to orbit)</div>
-      <div><b>R</b> restart · <b>Esc</b> pause</div><div><b>F3</b> frame rate</div>
+      <div><b>R</b> restart · <b>Esc</b> pause</div><div><b>N</b> sky · <b>F3</b> frame rate</div>
     </div>
   </div>
 </div>
@@ -62,6 +65,7 @@
     <button data-action="resume">RESUME (ESC)</button>
     <button data-action="restart">RESTART (R)</button>
     <div class="row2"><button data-action="wind">Wind: change</button><button data-action="mute">Sound: on</button></div>
+    <button class="sky" data-action="tod">Sky: Golden hour (N)</button>
     <button class="amber" data-action="menu">MAIN MENU (M)</button>
   </div>
 </div>
