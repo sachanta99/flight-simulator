@@ -33,7 +33,10 @@
   // ---------------------------------------------------------------------------
   // Procedural textures
   // ---------------------------------------------------------------------------
-  /** Field patchwork with hedgerows and fine speckle; tiles every GROUND_TILE metres. */
+  // Crop colours for the patchwork: wheat, gold, lime, emerald, mint, rust, rose, lavender, and plain meadow (weighted)
+  const FIELD_COLOURS = ["#f6e3a1", "#f2cf5e", "#c9e86a", "#86d873", "#9fe8c4", "#f0a35e", "#f2a7b6", "#c7b4f2", "#a8d880", "#a8d880", "#b6e08a"];
+
+  /** Multi-coloured field patchwork with hedgerows and fine speckle; tiles every GROUND_TILE metres. */
   function groundTexture() {
     return canvasTexture(1024, (g, n) => {
       const r = rng(7);
@@ -43,8 +46,7 @@
           const split = cs * (0.25 + 0.5 * r());
           const vertical = r() < 0.5;
           for (let k = 0; k < 2; k++) {
-            const v = Math.floor(185 + 70 * r());
-            g.fillStyle = `rgb(${v},${v},${v})`;
+            g.fillStyle = FIELD_COLOURS[Math.floor(r() * FIELD_COLOURS.length)];
             if (vertical) g.fillRect(i * cs + (k ? split : 0), j * cs, k ? cs - split : split, cs);
             else g.fillRect(i * cs, j * cs + (k ? split : 0), cs, k ? cs - split : split);
           }
@@ -69,35 +71,67 @@
     });
   }
 
-  function runwayTexture() {
-    const cv = document.createElement("canvas");
-    cv.width = 256; cv.height = 4096;
-    const g = cv.getContext("2d");
-    g.fillStyle = "#3a3d42"; g.fillRect(0, 0, 256, 4096);
-    const r = rng(3);
-    for (let i = 0; i < 9000; i++) { const v = 50 + 30 * r(); g.fillStyle = `rgba(${v},${v},${v + 4},0.35)`; g.fillRect(r() * 256, r() * 4096, 2, 3); }
-    const px = 4096 / C.RUNWAY_LENGTH; // pixels per metre along the runway (v=0 at threshold)
-    g.fillStyle = "#e8e8e8";
-    // edge lines
-    g.fillRect(6, 0, 4, 4096); g.fillRect(246, 0, 4, 4096);
-    // centreline dashes
-    for (let m = 120; m < C.RUNWAY_LENGTH - 120; m += 60) g.fillRect(126, 4096 - (m + 30) * px, 4, 30 * px);
-    const marks = (m0, len, xs, w) => xs.forEach((x) => g.fillRect(x, 4096 - (m0 + len) * px, w, len * px));
-    // threshold piano keys at both ends
-    const keys = [20, 44, 68, 92, 152, 176, 200, 224];
-    marks(6, 45, keys, 14);
-    marks(C.RUNWAY_LENGTH - 51, 45, keys, 14);
-    // aiming point and touchdown zone bars
-    marks(300, 45, [56, 180], 20);
-    [150, 450, 600].forEach((m) => marks(m, 22, [70, 86, 162, 178], 8));
-    // runway numbers
-    g.save(); g.font = "bold 70px sans-serif"; g.textAlign = "center";
-    g.translate(128, 4096 - 70 * px); g.scale(1, 1.6); g.fillText("36", 0, 0); g.restore();
-    g.save(); g.font = "bold 70px sans-serif"; g.textAlign = "center";
-    g.translate(128, 4096 - (C.RUNWAY_LENGTH - 70) * px); g.rotate(Math.PI); g.scale(1, 1.6); g.fillText("18", 0, 0); g.restore();
-    const tex = new THREE.CanvasTexture(cv);
-    tex.anisotropy = 8; tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
+  /** Tiling asphalt (one tile covers the runway width and 45 m of its length): aggregate speckle,
+   * patch repairs and a darker rubber-streaked strip down the middle where wheels run. */
+  function asphaltTexture() {
+    return canvasTexture(512, (g, n) => {
+      const r = rng(3);
+      g.fillStyle = "#44474c"; g.fillRect(0, 0, n, n);
+      // tyre-rubber band along the centre third
+      const grd = g.createLinearGradient(0, 0, n, 0);
+      grd.addColorStop(0.25, "rgba(20,20,22,0)"); grd.addColorStop(0.4, "rgba(20,20,22,0.28)");
+      grd.addColorStop(0.6, "rgba(20,20,22,0.28)"); grd.addColorStop(0.75, "rgba(20,20,22,0)");
+      g.fillStyle = grd; g.fillRect(0, 0, n, n);
+      for (let i = 0; i < 26; i++) { const v = 52 + 22 * r(); g.fillStyle = `rgba(${v},${v},${v + 3},0.25)`; g.fillRect(r() * n, r() * n, 20 + 60 * r(), 14 + 40 * r()); }
+      for (let i = 0; i < 26000; i++) { const v = 40 + 70 * r(); g.fillStyle = `rgba(${v},${v},${v + 3},0.5)`; g.fillRect(r() * n, r() * n, 1 + r() * 1.5, 1 + r() * 1.5); }
+      // transverse joint
+      g.fillStyle = "rgba(25,25,28,0.5)"; g.fillRect(0, n - 2, n, 2);
+    });
+  }
+
+  /** Runway designator ("36") painted white on a transparent tile, read from the approach end. */
+  function numberTexture(text) {
+    return canvasTexture(256, (g, n) => {
+      g.clearRect(0, 0, n, n);
+      g.fillStyle = "#f2f2f2"; g.font = "bold 200px Arial, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+      g.save(); g.translate(n / 2, n / 2); g.scale(0.8, 1.15); g.fillText(text, 0, 8); g.restore();
+    }, false);
+  }
+
+  /** Runway paint (edge lines, centreline, threshold keys, aiming point, touchdown zone, numbers) as
+   * real geometry so it stays sharp at any distance instead of smearing across a long texture. */
+  function runwayMarkings(len, wid) {
+    const group = new THREE.Group();
+    const paint = new THREE.MeshLambertMaterial({ color: 0xf0f0ec, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 });
+    const rects = []; // [centre x, distance from threshold (m), width, length]
+    rects.push([-wid / 2 + 1.2, len / 2, 0.9, len], [wid / 2 - 1.2, len / 2, 0.9, len]);
+    for (let m = 120; m < len - 120; m += 50) rects.push([0, m + 15, 0.9, 30]);
+    const keyXs = []; for (let i = 0; i < 6; i++) { const x = 3.4 + i * 3.1; keyXs.push(x, -x); }
+    for (const end of [0, len]) {
+      const d0 = end === 0 ? 6 : len - 6 - 30;
+      keyXs.forEach((x) => rects.push([x, d0 + 15, 1.8, 30]));
+    }
+    for (const end of [0, len]) {
+      const s = end === 0 ? 1 : -1, b = end;
+      rects.push([7.5, b + s * 322, 9, 45], [-7.5, b + s * 322, 9, 45]); // aiming point
+      for (const [d, bars] of [[150, 3], [450, 2], [600, 2], [750, 1]]) {
+        for (let k = 0; k < bars; k++) { const x = 7.5 + k * 2.6; rects.push([x, b + s * (d + 11), 1.6, 22], [-x, b + s * (d + 11), 1.6, 22]); }
+      }
+    }
+    const geo = new THREE.PlaneGeometry(1, 1); geo.rotateX(-Math.PI / 2);
+    const inst = new THREE.InstancedMesh(geo, paint, rects.length);
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
+    rects.forEach(([x, d, w, l], i) => { m4.compose(new THREE.Vector3(x, 0.36, -d), q, new THREE.Vector3(w, 1, l)); inst.setMatrixAt(i, m4); });
+    inst.receiveShadow = true;
+    group.add(inst);
+    for (const [txt, d, rot] of [["36", 56, 0], ["18", len - 56, Math.PI]]) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(11, 16), new THREE.MeshLambertMaterial({ map: numberTexture(txt), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 }));
+      m.rotation.set(-Math.PI / 2, 0, rot);
+      m.position.set(0, 0.37, -d);
+      m.receiveShadow = true;
+      group.add(m);
+    }
+    return group;
   }
 
   function windowTexture() {
@@ -128,11 +162,13 @@
       uv.setXY(i, x / tile, z / tile);
       // colours: grass/fields low, forest higher, rock on steep, snow on peaks, water in the lake
       const patch = W.hashNoise(x, z, 520, 5), patch2 = W.hashNoise(x, z, 230, 8), fine = W.hashNoise(x, z, 90, 13);
-      let r = 0.30 + 0.06 * patch, g = 0.47 + 0.07 * patch2, b = 0.22 + 0.03 * patch;
-      const fieldMix = clamp((patch2 - 0.25) * 3, 0, 1) * (y < 140 ? 0.8 : 0);
-      r = r * (1 - fieldMix) + (0.55 + 0.08 * patch) * fieldMix;
-      g = g * (1 - fieldMix) + (0.52 + 0.06 * patch2) * fieldMix;
-      b = b * (1 - fieldMix) + (0.30 + 0.03 * fine) * fieldMix;
+      // Lowland is a light, warm base so the coloured field patchwork in the ground texture shows through
+      // (golds, limes, rusts, lavenders); higher ground shades towards meadow green.
+      let r = 0.30 + 0.06 * patch, g = 0.50 + 0.07 * patch2, b = 0.20 + 0.03 * patch;
+      const fieldMix = clamp(1.2 - y / 160, 0, 1) * clamp(0.75 + 0.5 * patch2, 0, 1);
+      r = r * (1 - fieldMix) + (0.50 + 0.06 * patch) * fieldMix;
+      g = g * (1 - fieldMix) + (0.55 + 0.05 * patch2) * fieldMix;
+      b = b * (1 - fieldMix) + (0.40 + 0.04 * fine) * fieldMix;
       const eps = 30;
       const gx = (W.terrainHeight(x + eps, z) - y) / eps, gz = (W.terrainHeight(x, z + eps) - y) / eps;
       const slope = 1 - 1 / Math.sqrt(1 + gx * gx + gz * gz); // 0 flat .. ~1 cliff, as in the Python renderer
@@ -143,7 +179,7 @@
       const snow = clamp((y - 900 - 120 * fine) / 160, 0, 1) * clamp(1.2 - slope * 2, 0, 1);
       r = r * (1 - snow) + 0.93 * snow; g = g * (1 - snow) + 0.94 * snow; b = b * (1 - snow) + 0.96 * snow;
       const water = W.lakeMask(x, z);
-      r = r * (1 - water) + 0.16 * water; g = g * (1 - water) + 0.36 * water; b = b * (1 - water) + 0.52 * water;
+      r = r * (1 - water) + 0.05 * water; g = g * (1 - water) + 0.42 * water; b = b * (1 - water) + 0.62 * water; // turquoise lake
       // the detail texture averages ~0.8, so brighten to keep the overall tone
       cols[i * 3] = Math.min(1, r * 1.25); cols[i * 3 + 1] = Math.min(1, g * 1.25); cols[i * 3 + 2] = Math.min(1, b * 1.25);
     }
@@ -175,9 +211,12 @@
   function buildAirport(scene) {
     const ap = W.airport, g = new THREE.Group();
     g.position.set(ap.x, 0.05, ap.z);
-    const rw = flatQuad(C.RUNWAY_WIDTH, C.RUNWAY_LENGTH, 0xffffff, { map: runwayTexture(), layer: 1 });
+    const asphalt = asphaltTexture();
+    asphalt.repeat.set(1, C.RUNWAY_LENGTH / 45);
+    const rw = flatQuad(C.RUNWAY_WIDTH, C.RUNWAY_LENGTH, 0xffffff, { map: asphalt, layer: 1 });
     rw.position.set(0, 0.3, -C.RUNWAY_LENGTH / 2);
     g.add(rw);
+    g.add(runwayMarkings(C.RUNWAY_LENGTH, C.RUNWAY_WIDTH));
     // shoulders, parallel taxiway, connectors, apron
     const sh = flatQuad(C.RUNWAY_WIDTH + 16, C.RUNWAY_LENGTH + 120, 0x6b6e63);
     sh.position.set(0, 0.06, -C.RUNWAY_LENGTH / 2);
@@ -304,8 +343,8 @@
     scene.add(roads);
 
     // buildings
-    const palette = [0xd8cfc0, 0xc9b79c, 0xe6e0d4, 0xb7a58c, 0xcfd6dc, 0xd9c7b0, 0xa9b4bd, 0xe0d2bd].map((v) => new THREE.Color(v));
-    const roofCols = [0x8a4a3a, 0x6b4b3e, 0x5a5f66, 0x7d3f32].map((v) => new THREE.Color(v));
+    const palette = [0xf7d488, 0xf2a65a, 0x7fd1c7, 0xe6a4c4, 0xa8c5f0, 0xf5efe0, 0xc7e39f, 0xf3b8a0].map((v) => new THREE.Color(v));
+    const roofCols = [0xc8553d, 0x2f6690, 0xd98c2b, 0x6a4c93].map((v) => new THREE.Color(v));
     const flat = [], pitched = [];
     for (let i = -n; i < n; i++) {
       for (let j = -n; j < n; j++) {
@@ -361,6 +400,7 @@
     return { count: all.length };
   }
 
+  const TREE_COLOURS = [[0.10, 0.32, 0.12], [0.16, 0.40, 0.12], [0.08, 0.27, 0.16], [0.22, 0.45, 0.10], [0.13, 0.36, 0.20], [0.55, 0.42, 0.05], [0.62, 0.25, 0.04], [0.50, 0.10, 0.06]];
   function buildTrees(scene) {
     const r = rng(19), E = W.extent * 0.75;
     const spots = [];
@@ -384,7 +424,9 @@
       const s = h / 11;
       m4.compose(new THREE.Vector3(x, y + h * 0.25 + h * 0.375, z), q, new THREE.Vector3(s * 1.6, h * 0.75, s * 1.6));
       crowns.setMatrixAt(i, m4);
-      col.setRGB(0.13 + 0.08 * r(), 0.30 + 0.12 * r(), 0.12 + 0.05 * r());
+      // mostly greens with autumn golds, oranges and reds mixed in
+      const tc = TREE_COLOURS[Math.floor(r() * TREE_COLOURS.length)], tv = 0.85 + 0.3 * r();
+      col.setRGB(tc[0] * tv, tc[1] * tv, tc[2] * tv);
       crowns.setColorAt(i, col);
       m4.compose(new THREE.Vector3(x, y + h * 0.125, z), q, new THREE.Vector3(s, h * 0.25, s));
       trunks.setMatrixAt(i, m4);
@@ -419,7 +461,7 @@
 
   function buildRings(scene) {
     const rings = C.WAYPOINT_RINGS.map(([x, y, z, h, rr]) => {
-      const m = new THREE.Mesh(new THREE.TorusGeometry(rr, 1.6, 10, 48), new THREE.MeshBasicMaterial({ color: 0x40e0ff, transparent: true, opacity: 0.85 }));
+      const m = new THREE.Mesh(new THREE.TorusGeometry(rr, 1.6, 10, 48), new THREE.MeshBasicMaterial({ color: 0xff5fd2, transparent: true, opacity: 0.85 }));
       m.position.set(x, y, z);
       m.rotation.y = -rad(h);
       scene.add(m);
@@ -434,10 +476,10 @@
   function buildTrainer() {
     const g = new THREE.Group();
     const white = new THREE.MeshLambertMaterial({ color: 0xf2f4f6 });
-    const red = new THREE.MeshLambertMaterial({ color: 0xd8262b });
-    const blue = new THREE.MeshLambertMaterial({ color: 0x2b4d9b });
+    const red = new THREE.MeshLambertMaterial({ color: 0xff7417 }); // orange livery
+    const blue = new THREE.MeshLambertMaterial({ color: 0x12b5b0 }); // teal stripe
     const dark = new THREE.MeshLambertMaterial({ color: 0x22262c });
-    const glass = new THREE.MeshLambertMaterial({ color: 0x334c66, emissive: 0x0b1622 });
+    const glass = new THREE.MeshLambertMaterial({ color: 0x2c5f8a, emissive: 0x0d2438 });
     const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
       const m = new THREE.Mesh(geo, mat);
       m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
@@ -445,47 +487,96 @@
       g.add(m);
       return m;
     };
-    // fuselage along -Z (nose forward)
-    const body = new THREE.CylinderGeometry(0.62, 0.32, 6.4, 14);
-    body.rotateX(Math.PI / 2);
-    add(body, white, 0, 0, 0.4);
-    const nose = new THREE.CylinderGeometry(0.5, 0.64, 1.4, 14);
-    nose.rotateX(Math.PI / 2);
-    add(nose, white, 0, 0, -3.4);
-    add(new THREE.SphereGeometry(0.22, 10, 8), red, 0, 0, -4.15); // spinner
-    add(new THREE.BoxGeometry(1.15, 0.75, 1.9), glass, 0, 0.55, -1.2); // cabin glass
-    add(new THREE.BoxGeometry(1.3, 0.12, 6.5), blue, 0, -0.05, 0.4).scale.set(1.02, 1, 1); // cheat line
-    // high wing with red tips
-    add(new THREE.BoxGeometry(11, 0.16, 1.55), white, 0, 0.95, -1.0);
-    add(new THREE.BoxGeometry(0.8, 0.17, 1.56), red, 5.15, 0.95, -1.0);
-    add(new THREE.BoxGeometry(0.8, 0.17, 1.56), red, -5.15, 0.95, -1.0);
-    add(new THREE.BoxGeometry(0.08, 1.0, 0.1), dark, 1.6, 0.35, -0.9, 0, 0, -0.9); // struts
-    add(new THREE.BoxGeometry(0.08, 1.0, 0.1), dark, -1.6, 0.35, -0.9, 0, 0, 0.9);
-    // tail
-    const hstab = add(new THREE.BoxGeometry(3.8, 0.1, 0.95), white, 0, 0.12, 3.35);
-    const vfin = add(new THREE.BoxGeometry(0.1, 1.5, 1.1), red, 0, 0.85, 3.4, -0.25);
-    const elevator = add(new THREE.BoxGeometry(3.6, 0.07, 0.45), red, 0, 0.12, 3.95);
-    const rudder = add(new THREE.BoxGeometry(0.08, 1.35, 0.45), red, 0, 0.85, 4.0);
-    const aileronL = add(new THREE.BoxGeometry(2.4, 0.08, 0.35), red, -3.6, 0.9, -0.1);
-    const aileronR = add(new THREE.BoxGeometry(2.4, 0.08, 0.35), red, 3.6, 0.9, -0.1);
-    // gear (fixed-look but retractable in the sim: shown scaled by gearPos)
-    const gear = new THREE.Group();
-    const wheel = new THREE.CylinderGeometry(0.3, 0.3, 0.2, 12);
-    wheel.rotateZ(Math.PI / 2);
-    for (const [x, z] of [[-1.1, -0.6], [1.1, -0.6], [0, -3.0]]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.9, 0.08), dark);
-      leg.position.set(x, -0.75, z);
-      const w = new THREE.Mesh(wheel, dark);
-      w.position.set(x, -1.2, z);
-      gear.add(leg, w);
+    const metal = new THREE.MeshLambertMaterial({ color: 0x9aa1a8 });
+
+    // Fuselage: a lathe profile (radius along the length) squashed into a taller-than-wide section.
+    // Lathe runs along +Y; it is turned so +Y points to the tail (+Z). Stations from the spinner back.
+    const prof = [[0, -4.25], [0.42, -4.05], [0.58, -3.6], [0.66, -2.8], [0.7, -1.6], [0.68, -0.6], [0.6, 0.4], [0.46, 1.6], [0.3, 2.9], [0.18, 3.9], [0.05, 4.25]];
+    const lathe = new THREE.LatheGeometry(prof.map(([r, z]) => new THREE.Vector2(r, z)), 24);
+    lathe.rotateX(Math.PI / 2);
+    lathe.scale(0.92, 1.12, 1);
+    add(lathe, white, 0, 0, 0);
+    // painted stripe and red nose cowl
+    const stripe = new THREE.LatheGeometry(prof.slice(2, 9).map(([r, z]) => new THREE.Vector2(r + 0.012, z)), 24, Math.PI * 0.42, Math.PI * 0.16);
+    stripe.rotateX(Math.PI / 2); stripe.scale(0.92, 1.12, 1);
+    add(stripe, blue, 0, 0, 0);
+    const stripeL = new THREE.LatheGeometry(prof.slice(2, 9).map(([r, z]) => new THREE.Vector2(r + 0.012, z)), 24, Math.PI * 1.42, Math.PI * 0.16);
+    stripeL.rotateX(Math.PI / 2); stripeL.scale(0.92, 1.12, 1);
+    add(stripeL, blue, 0, 0, 0);
+    const cowl = new THREE.LatheGeometry(prof.slice(0, 4).map(([r, z]) => new THREE.Vector2(r + 0.01, z)), 24);
+    cowl.rotateX(Math.PI / 2); cowl.scale(0.92, 1.12, 1);
+    add(cowl, red, 0, 0, 0);
+    const spinner = new THREE.ConeGeometry(0.2, 0.42, 16); spinner.rotateX(-Math.PI / 2);
+    add(spinner, red, 0, 0, -4.42);
+    // cabin glazing: windscreen and side windows as a smooth canopy
+    const canopy = new THREE.SphereGeometry(0.62, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+    canopy.scale(1.15, 0.9, 2.1);
+    add(canopy, glass, 0, 0.3, -1.15);
+
+    // High wing: airfoil section extruded along the span, with red tips and visible struts
+    const af = new THREE.Shape();
+    const chord = 1.55, tmax = 0.19;
+    af.moveTo(0, 0);
+    for (let i = 1; i <= 20; i++) { const x = i / 20; af.lineTo(x * chord, 5 * tmax * (0.2969 * Math.sqrt(x) - 0.126 * x - 0.3516 * x * x + 0.2843 * x ** 3 - 0.1015 * x ** 4) * chord * 0.6); }
+    for (let i = 19; i >= 0; i--) { const x = i / 20; af.lineTo(x * chord, -1.2 * tmax * (0.2969 * Math.sqrt(x) - 0.126 * x - 0.3516 * x * x + 0.2843 * x ** 3 - 0.1015 * x ** 4) * chord * 0.6); }
+    const wingPanel = (span, mat, x0) => {
+      const geo = new THREE.ExtrudeGeometry(af, { depth: span, bevelEnabled: false, steps: 1 });
+      geo.rotateY(-Math.PI / 2); // chord along +Z (aft), span along X
+      return add(geo, mat, x0, 0.98, -1.75);
+    };
+    wingPanel(4.6, white, 4.6); wingPanel(4.6, white, 0.0); // two inner panels meet at the centreline
+    wingPanel(0.9, red, 5.5); wingPanel(0.9, red, -4.6);
+    for (const sx of [1, -1]) {
+      const strut = new THREE.CylinderGeometry(0.045, 0.045, 2.75, 6);
+      const m = add(strut, metal, sx * 1.75, 0.27, -1.0);
+      m.rotation.z = -sx * 1.04;
     }
+
+    // Tail: swept fin and tapered tailplane as extruded outlines, with hinged control surfaces
+    const fin = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(1.2, 0), new THREE.Vector2(1.2, 1.4), new THREE.Vector2(0.6, 1.4)].map((v) => v));
+    const finGeo = new THREE.ExtrudeGeometry(fin, { depth: 0.08, bevelEnabled: false });
+    finGeo.rotateY(-Math.PI / 2); finGeo.translate(0.04, 0, 0);
+    const vfin = add(finGeo, white, 0, 0.2, 2.75);
+    const hs = new THREE.Shape([new THREE.Vector2(-1.9, 0.75), new THREE.Vector2(-1.9, 0.25), new THREE.Vector2(-0.2, -0.1), new THREE.Vector2(0.2, -0.1), new THREE.Vector2(1.9, 0.25), new THREE.Vector2(1.9, 0.75)]);
+    const hsGeo = new THREE.ExtrudeGeometry(hs, { depth: 0.07, bevelEnabled: false });
+    hsGeo.rotateX(Math.PI / 2);
+    const hstab = add(hsGeo, white, 0, 0.16, 2.95);
+    const hinged = (geo, mat, x, y, z) => { const pivot = new THREE.Group(); pivot.position.set(x, y, z); const m = new THREE.Mesh(geo, mat); m.castShadow = true; pivot.add(m); g.add(pivot); return { pivot, m }; };
+    const elevGeo = new THREE.BoxGeometry(3.7, 0.05, 0.42); elevGeo.translate(0, 0, 0.21);
+    const elevator = hinged(elevGeo, red, 0, 0.13, 3.72).pivot;
+    const rudGeo = new THREE.BoxGeometry(0.06, 1.4, 0.42); rudGeo.translate(0, 0.7, 0.21);
+    const rudder = hinged(rudGeo, red, 0, 0.2, 3.95).pivot;
+    const ailGeo = new THREE.BoxGeometry(2.3, 0.05, 0.36); ailGeo.translate(0, 0, 0.18);
+    const aileronL = hinged(ailGeo, white, -3.5, 0.98, -0.57).pivot;
+    const aileronR = hinged(ailGeo, white, 3.5, 0.98, -0.57).pivot;
+
+    // Gear: spring-steel main legs with wheel fairings, and a nose leg (scaled with gearPos)
+    const gear = new THREE.Group();
+    const wheel = new THREE.CylinderGeometry(0.3, 0.3, 0.18, 16); wheel.rotateZ(Math.PI / 2);
+    const fairing = new THREE.SphereGeometry(0.3, 14, 10); fairing.scale(0.55, 0.8, 1.6);
+    for (const sx of [1, -1]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.0, 0.16), metal);
+      leg.position.set(sx * 0.8, -0.97, -0.55); leg.rotation.z = sx * 0.97;
+      const w = new THREE.Mesh(wheel, dark); w.position.set(sx * 1.2, -1.33, -0.55);
+      const f = new THREE.Mesh(fairing, white); f.position.set(sx * 1.2, -1.27, -0.55);
+      gear.add(leg, w, f);
+    }
+    const nleg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.75, 8), metal); nleg.position.set(0, -1.0, -3.35);
+    const nw = new THREE.Mesh(wheel, dark); nw.position.set(0, -1.36, -3.35); nw.scale.set(0.9, 0.85, 0.85);
+    gear.add(nleg, nw);
+    gear.traverse((o) => { o.castShadow = true; });
     g.add(gear);
-    // propeller disc (spinning blur) and blades
+
+    // Propeller: two tapered blades plus a faint disc that shows when it spins fast
     const prop = new THREE.Group();
-    prop.position.set(0, 0, -4.2);
-    const blade = new THREE.BoxGeometry(0.16, 1.9, 0.05);
-    prop.add(new THREE.Mesh(blade, dark));
-    const disc = new THREE.Mesh(new THREE.CircleGeometry(0.98, 24), new THREE.MeshBasicMaterial({ color: 0x222222, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false }));
+    prop.position.set(0, 0, -4.3);
+    const bladeShape = new THREE.Shape([new THREE.Vector2(-0.07, 0), new THREE.Vector2(0.07, 0), new THREE.Vector2(0.1, 0.35), new THREE.Vector2(0.05, 0.95), new THREE.Vector2(-0.03, 0.95), new THREE.Vector2(-0.09, 0.35)]);
+    const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, { depth: 0.03, bevelEnabled: false });
+    const b1 = new THREE.Mesh(bladeGeo, dark), b2 = new THREE.Mesh(bladeGeo, dark);
+    b2.rotation.z = Math.PI;
+    const blades = new THREE.Group(); blades.add(b1, b2);
+    prop.add(blades);
+    const disc = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.95, 32), new THREE.MeshBasicMaterial({ color: 0x1a1a1a, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false }));
     prop.add(disc);
     g.add(prop);
     // model origin sits at the CG; sim position is at gear height above ground
@@ -505,13 +596,13 @@
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
       const scene = (this.scene = new THREE.Scene());
-      const sky = new THREE.Color(0xa8cdee);
+      const sky = new THREE.Color(0x8fc3f5);
       scene.background = sky;
-      scene.fog = new THREE.Fog(0xb7d3ec, 5000, 30000);
+      scene.fog = new THREE.Fog(0xf4cdb4, 5000, 30000); // warm peach haze: distant ridges turn rose and violet
 
       this.camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.5, 60000);
-      scene.add(new THREE.HemisphereLight(0xcfe6ff, 0x5a6a3a, 0.9));
-      const sun = (this.sun = new THREE.DirectionalLight(0xfff3dc, 1.9));
+      scene.add(new THREE.HemisphereLight(0xbfe0ff, 0x8a6a4a, 1.0));
+      const sun = (this.sun = new THREE.DirectionalLight(0xffe0b0, 2.2));
       sun.position.set(450, 650, -600);
       sun.castShadow = true;
       sun.shadow.mapSize.set(2048, 2048);
@@ -540,7 +631,7 @@
       // gradient dome that follows the camera
       const geo = new THREE.SphereGeometry(25000, 32, 16);
       const cols = [], pos = geo.attributes.position;
-      const c0 = new THREE.Color(0xb9d6f0), c1 = new THREE.Color(0x3d78c4), tmp = new THREE.Color();
+      const c0 = new THREE.Color(0xffc8a2), c1 = new THREE.Color(0x2a5fd6), tmp = new THREE.Color();
       for (let i = 0; i < pos.count; i++) {
         const t = clamp(pos.getY(i) / 25000, 0, 1);
         tmp.copy(c0).lerp(c1, Math.pow(t, 0.55));
@@ -562,7 +653,7 @@
       this.camera.updateProjectionMatrix();
     }
 
-    resetCamera() { this.camPos = null; }
+    resetCamera() { this.camPos = null; this.camOff = null; }
 
     /** state: render (interpolated) aircraft state; dt: frame time; nextRing: index of the ring to fly next */
     update(state, dt, nextRing, passed) {
@@ -584,7 +675,7 @@
       // rings: next one orange, passed ones dim
       this.rings.forEach((m, i) => {
         const done = passed.has(i);
-        m.material.color.setHex(i === nextRing ? 0xff9a1a : done ? 0x2a6a40 : 0x40e0ff);
+        m.material.color.setHex(i === nextRing ? 0xff9a1a : done ? 0x6dff9a : 0xff5fd2);
         m.material.opacity = done ? 0.35 : 0.85;
       });
 
@@ -635,16 +726,24 @@
       let tr = [fwd[0] * (1 - blend) + vd[0] * blend, fwd[1] * (1 - blend) + vd[1] * blend, fwd[2] * (1 - blend) + vd[2] * blend];
       const tn = Math.hypot(tr[0], tr[1], tr[2]) || 1;
       tr = tr.map((c) => c / tn);
-      const want = new THREE.Vector3(p[0] - tr[0] * C.CHASE_DISTANCE, p[1] - tr[1] * C.CHASE_DISTANCE + C.CHASE_HEIGHT, p[2] - tr[2] * C.CHASE_DISTANCE);
-      want.y = Math.max(want.y, W.terrainHeight(want.x, want.z) + 1.8);
-      const look = new THREE.Vector3(p[0] + fwd[0] * 14, p[1] + fwd[1] * 14 + 0.6, p[2] + fwd[2] * 14);
-      if (!this.camPos) { this.camPos = want.clone(); this.camLook = look.clone(); }
+      // The spring works on the camera's offset from the aircraft (not its world position), so it lags
+      // behind turns and pitch changes like a real chase plane without falling behind at speed.
+      const pv = new THREE.Vector3(p[0], p[1], p[2]);
+      const wantOff = new THREE.Vector3(-tr[0] * C.CHASE_DISTANCE, -tr[1] * C.CHASE_DISTANCE + C.CHASE_HEIGHT, -tr[2] * C.CHASE_DISTANCE);
+      const lookOff = new THREE.Vector3(fwd[0] * 14, fwd[1] * 14 + 0.6, fwd[2] * 14);
+      // let the horizon tilt part of the way with the bank, as a chase pilot formating on the wing would see it
+      const wantUp = new THREE.Vector3(up[0] * C.CHASE_ROLL_FOLLOW, 1 - C.CHASE_ROLL_FOLLOW + up[1] * C.CHASE_ROLL_FOLLOW, up[2] * C.CHASE_ROLL_FOLLOW).normalize();
+      if (!this.camOff) { this.camOff = wantOff.clone(); this.camLookOff = lookOff.clone(); this.camUp = wantUp.clone(); }
       else {
-        this.camPos.lerp(want, 1 - Math.exp(-C.CHASE_POS_STIFFNESS * dt));
-        this.camLook.lerp(look, 1 - Math.exp(-C.CHASE_LOOK_STIFFNESS * dt));
+        this.camOff.lerp(wantOff, 1 - Math.exp(-C.CHASE_POS_STIFFNESS * dt));
+        this.camLookOff.lerp(lookOff, 1 - Math.exp(-C.CHASE_LOOK_STIFFNESS * dt));
+        this.camUp.lerp(wantUp, 1 - Math.exp(-C.CHASE_POS_STIFFNESS * dt)).normalize();
       }
+      this.camPos = pv.clone().add(this.camOff);
       this.camPos.y = Math.max(this.camPos.y, W.terrainHeight(this.camPos.x, this.camPos.z) + 1.2);
+      this.camLook = pv.clone().add(this.camLookOff);
       cam.position.copy(this.camPos);
+      cam.up.copy(this.camUp);
       cam.lookAt(this.camLook);
     }
   }

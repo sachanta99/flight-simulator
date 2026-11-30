@@ -78,16 +78,19 @@
       [0, 118, 1900, 0, 48],
     ],
 
-    CHASE_DISTANCE: 15.5,
-    CHASE_HEIGHT: 3.6,
-    CHASE_POS_STIFFNESS: 8.0,
-    CHASE_LOOK_STIFFNESS: 11.0,
+    CHASE_DISTANCE: 14.5,
+    CHASE_HEIGHT: 3.2,
+    CHASE_POS_STIFFNESS: 2.2,
+    CHASE_LOOK_STIFFNESS: 4.0,
+    CHASE_ROLL_FOLLOW: 0.35,
   });
 
   // The Trainer: forgiving single-prop (Python aircraft.TRAINER)
   SF.TRAINER = {
     name: "Trainer",
-    AIRCRAFT_MASS: 1200, WING_AREA: 16.2, MAX_THRUST: 4600, THROTTLE_SLEW_RATE: 0.45,
+    // Propeller: static thrust MAX_THRUST, fading as ~power/speed above PROP_POWER_W / MAX_THRUST (≈160 hp at 80% efficiency)
+    AIRCRAFT_MASS: 1200, WING_AREA: 16.2, MAX_THRUST: 2900, PROP_POWER_W: 95000, THROTTLE_SLEW_RATE: 0.45,
+    FLAP_RATE_DEG_S: 6, COORD_SLIP_GAIN: 5.5,
     CL_0: 0.28, CL_ALPHA: 4.6, STALL_AOA_DEG: 18, POST_STALL_AOA_DEG: 30, POST_STALL_CL: 0.42,
     FLAP_CL_PER_DEG: 0.015, FLAP_CD_PER_DEG: 0.0018,
     CD_0: 0.028, CD_GEAR: 0.022, CD_AIRBRAKE: 0.065, INDUCED_DRAG_K: 0.055, STALL_DRAG_COEFF: 0.78, CY_BETA: 0.55,
@@ -96,7 +99,7 @@
     ROLL_AUTHORITY: 3.85, ROLL_DAMPING: 3.7, DIHEDRAL_STABILITY: 0.65,
     YAW_AUTHORITY: 1.65, YAW_DAMPING: 2.45, WEATHERCOCK_STABILITY: 1.75,
     TAKEOFF_PITCH_TRIM: 0.15, APPROACH_PITCH_TRIM: 0.10,
-    APPROACH_INITIAL_SPEED_KTS: 82, APPROACH_INITIAL_THROTTLE: 0.38,
+    APPROACH_INITIAL_SPEED_KTS: 75, APPROACH_INITIAL_THROTTLE: 0.5,
   };
 
   // ---------------------------------------------------------------------------
@@ -265,7 +268,8 @@
       this.resetFreeFlight();
     }
 
-    get flapsDeg() { return C.FLAP_ANGLES_DEG[this.state.flapsIdx]; }
+    /** Actual flap deflection: flaps travel towards the selected setting rather than snapping. */
+    get flapsDeg() { const s = this.state; return s.flapPos != null ? s.flapPos : C.FLAP_ANGLES_DEG[s.flapsIdx]; }
 
     resetFreeFlight(applyDefaultWind = true) {
       this.mode = "free_flight";
@@ -365,6 +369,9 @@
         const g = dt / C.GEAR_TRANSITION_TIME;
         s.gearPos = s.gearPos < gearTarget ? Math.min(1, s.gearPos + g) : Math.max(0, s.gearPos - g);
       }
+      const flapTarget = C.FLAP_ANGLES_DEG[s.flapsIdx];
+      if (s.flapPos == null) s.flapPos = flapTarget;
+      s.flapPos += clamp(flapTarget - s.flapPos, -ac.FLAP_RATE_DEG_S * dt, ac.FLAP_RATE_DEG_S * dt);
       const pitchIn = ctl.pitch || 0, rollIn = ctl.roll || 0, yawIn = ctl.yaw || 0;
       s.elevator += (pitchIn - s.elevator) * Math.min(1, 12 * dt);
       s.aileron += (rollIn - s.aileron) * Math.min(1, 12 * dt);
@@ -395,7 +402,9 @@
       }
 
       // 5. Thrust and gravity
-      const thrust = scale(fwd, s.throttle * ac.MAX_THRUST * Math.pow(rho / C.AIR_DENSITY_SEA_LEVEL, 0.7));
+      // Fixed-pitch propeller: full static thrust at low speed, then roughly constant power (thrust ∝ 1/v)
+      const propThrust = Math.min(ac.MAX_THRUST, ac.PROP_POWER_W / Math.max(1, Math.abs(uFwd)));
+      const thrust = scale(fwd, s.throttle * propThrust * Math.pow(rho / C.AIR_DENSITY_SEA_LEVEL, 0.7));
       let F = add(add(add(thrust, lift), add(drag, side)), [0, -ac.AIRCRAFT_MASS * C.GRAVITY, 0]);
 
       // 6. Ground contact
@@ -467,7 +476,9 @@
       let pDot = rollIn * ac.ROLL_AUTHORITY * airF - ac.ROLL_DAMPING * airF * p - ac.DIHEDRAL_STABILITY * betaRad * airF;
       let qDot = clamp(pitchIn + s.pitchTrim, -1, 1) * ac.PITCH_AUTHORITY * airF - ac.PITCH_DAMPING * airF * qq - ac.AOA_PITCH_STABILITY * aoaRad * airF + stallDrop;
       const adverse = this.autoCoordination ? 0 : -rollIn * C.ADVERSE_YAW_GAIN * airF;
-      let rDot = yawCmd * ac.YAW_AUTHORITY * airF - ac.YAW_DAMPING * airF * r + ac.WEATHERCOCK_STABILITY * betaRad * airF + adverse;
+      // Auto-coordination also works the rudder to keep the slip ball centred, so turns don't skid
+      const coord = this.autoCoordination && !s.onGround ? ac.COORD_SLIP_GAIN * betaRad * airF : 0;
+      let rDot = yawCmd * ac.YAW_AUTHORITY * airF - ac.YAW_DAMPING * airF * r + ac.WEATHERCOCK_STABILITY * betaRad * airF + adverse + coord;
       if (s.onGround) {
         const rr = rad(rollDeg), pr = rad(pitchDeg);
         pDot += -22 * rr - 7.5 * p;
