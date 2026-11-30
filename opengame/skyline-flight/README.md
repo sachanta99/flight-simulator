@@ -4,6 +4,30 @@ A browser port of the Skyline 3D Flight Simulator, packaged as an [OpenGame](htt
 
 ![Skyline Flight](cover.webp)
 
+## Screenshots
+
+**The four aircraft**
+
+| | |
+| --- | --- |
+| ![Turboprop climbing out of Skyline Field](images/turboprop.jpg) | ![Trainer climbing past the tower and terminal](images/trainer.jpg) |
+| Turboprop: single-engine, low wing (default) | Trainer: high-wing single prop |
+| ![Business Jet climbing out](images/bizjet.jpg) | ![Airliner lifting off Runway 36](images/airliner.jpg) |
+| Business Jet: twin rear engines, T-tail | Airliner: four-engine widebody |
+
+**Flying**
+
+| | |
+| --- | --- |
+| ![Main menu with aircraft and sky choices](images/menu.jpg) | ![Chase camera in a turn towards the next ring](images/chase-turn.jpg) |
+| Main menu: modes, aircraft (K) and sky (N) | Chase camera in a turn, next ring ahead |
+| ![Cockpit view with the HUD on final approach](images/cockpit-final.jpg) | ![Airliner flaring for touchdown at sunset](images/sunset-landing.jpg) |
+| Cockpit view with the HUD on final | Sunset landing flare |
+| ![Landing scorecard with an S grade](images/scorecard.jpg) | |
+| Landing scorecard | |
+
+All screenshots are from Demo Flight, rendered by the game itself.
+
 ## Play
 
 - **Easiest:** double-click `index.html`. It runs from the file system in Chrome, Edge or Firefox.
