@@ -133,7 +133,25 @@
       [0, 120, 2000, 0, 140],
     ],
   };
-  SF.AIRCRAFT = { trainer: SF.TRAINER, airliner: SF.AIRLINER };
+  // The Business Jet: twin rear-engined T-tail jet. Same scaling idea with factor 110 / 75 (~80 kt rotation,
+  // ~140 kt circuit, ~95 kt touchdown); flies the Airliner's wide traffic pattern.
+  SF.BIZJET = {
+    name: "Business Jet",
+    AIRCRAFT_MASS: 8000, WING_AREA: 50, MAX_THRUST: 26000, PROP_POWER_W: 1e12, THROTTLE_SLEW_RATE: 0.3,
+    FLAP_RATE_DEG_S: 4, COORD_SLIP_GAIN: 5.5,
+    CL_0: 0.28, CL_ALPHA: 4.6, STALL_AOA_DEG: 17, POST_STALL_AOA_DEG: 29, POST_STALL_CL: 0.42,
+    FLAP_CL_PER_DEG: 0.015, FLAP_CD_PER_DEG: 0.0017,
+    CD_0: 0.024, CD_GEAR: 0.02, CD_AIRBRAKE: 0.06, INDUCED_DRAG_K: 0.047, STALL_DRAG_COEFF: 0.78, CY_BETA: 0.52,
+    REF_AIRSPEED_MPS: 66,
+    PITCH_AUTHORITY: 1.5, PITCH_DAMPING: 2.9, AOA_PITCH_STABILITY: 4.2, STALL_NOSE_DROP_GAIN: 1.8,
+    ROLL_AUTHORITY: 2.8, ROLL_DAMPING: 3.0, DIHEDRAL_STABILITY: 0.55,
+    YAW_AUTHORITY: 1.3, YAW_DAMPING: 2.2, WEATHERCOCK_STABILITY: 1.6,
+    TAKEOFF_PITCH_TRIM: 0.15, APPROACH_PITCH_TRIM: 0.10,
+    APPROACH_INITIAL_SPEED_KTS: 110, APPROACH_INITIAL_THROTTLE: 0.35,
+    GEAR_DOWN_HEIGHT: 1.75, BELLY_HEIGHT: 0.95,
+    RINGS: SF.AIRLINER.RINGS,
+  };
+  SF.AIRCRAFT = { airliner: SF.AIRLINER, bizjet: SF.BIZJET, trainer: SF.TRAINER };
   /** Gear and belly heights (m of the aircraft origin above the ground) for an aircraft type. */
   SF.gearHeights = (ac) => [ac.GEAR_DOWN_HEIGHT || C.GEAR_DOWN_HEIGHT, ac.BELLY_HEIGHT || C.BELLY_HEIGHT];
 

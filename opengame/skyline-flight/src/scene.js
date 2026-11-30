@@ -795,6 +795,133 @@
   }
 
   // ---------------------------------------------------------------------------
+  // The Business Jet: sleek twin with a pointed nose and wrap-around windscreen, oval cabin windows,
+  // low swept wings with winglets, two engines on the rear fuselage and a T-tail (length ~17 m, span ~16 m).
+  // ---------------------------------------------------------------------------
+  function buildBizJet() {
+    const g = new THREE.Group();
+    const paint = (color, rough = 0.28, metal = 0.12) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
+    const white = paint(0xf7f8fa), navy = paint(0x1b2f6b), teal = paint(0x0fa3a6), grey = paint(0xb9c0c8, 0.45, 0.6);
+    const metalDark = paint(0x2a2e34, 0.5, 0.7), tyre = paint(0x121314, 0.9, 0), wingGrey = paint(0xe2e6ea, 0.35, 0.2);
+    const glass = new THREE.MeshStandardMaterial({ color: 0x0c1824, roughness: 0.06, metalness: 0.9, envMapIntensity: 1.5 });
+    const add = (geo, mat, x = 0, y = 0, z = 0, parent = g) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true;
+      parent.add(m); return m;
+    };
+    const prof = [[0, -8.7], [0.28, -8.45], [0.52, -7.9], [0.74, -7.0], [0.89, -5.9], [0.97, -4.5], [0.98, 3.0], [0.9, 4.6], [0.74, 6.1], [0.5, 7.5], [0.2, 8.5], [0.03, 8.75]];
+    const deform = (geo) => {
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const z = p.getZ(i);
+        let dy = 0;
+        if (z > 3) dy += Math.pow(z - 3, 1.5) * 0.045 * (1 - p.getY(i) / 2);
+        if (z < -6) dy -= (-6 - z) * 0.07;
+        p.setY(i, p.getY(i) + dy);
+      }
+      geo.computeVertexNormals();
+      return geo;
+    };
+    const lathe = (pts, phiStart = 0, phiLen = Math.PI * 2, scaleR = 1) => {
+      const geo = new THREE.LatheGeometry(pts.map(([r, z]) => new THREE.Vector2(r * scaleR, z)), 40, phiStart, phiLen);
+      geo.rotateX(Math.PI / 2);
+      return deform(geo);
+    };
+    add(lathe(prof), white);
+    // livery: teal belly, navy flash along each side widening towards the engines
+    add(lathe(prof.slice(1, -1), Math.PI * 1.7, Math.PI * 0.6, 1.006), teal);
+    for (const [a, b] of [[0.5, 0.06], [1.44, 0.06]]) add(lathe(prof.slice(4, 10), Math.PI * a, Math.PI * b, 1.01), navy);
+    for (const [a, b] of [[0.4, 0.1], [1.5, 0.1]]) add(lathe(prof.slice(6, 10), Math.PI * a, Math.PI * b, 1.012), navy);
+    // wrap-around windscreen and side cockpit windows
+    add(lathe([[0.76, -6.95], [0.88, -6.05], [0.95, -5.2]], Math.PI * 0.64, Math.PI * 0.72, 1.012), glass);
+    // oval cabin windows
+    const ov = new THREE.SphereGeometry(1, 16, 10); ov.scale(0.04, 0.2, 0.15);
+    for (let z = -3.8; z <= 1.6; z += 0.95) for (const s of [1, -1]) add(ov, glass, s * 0.955, 0.2, z);
+    // door outline on the left, behind the cockpit
+    const door = new THREE.LatheGeometry([new THREE.Vector2(0.985, -5.0), new THREE.Vector2(0.985, -4.2)], 6, Math.PI * 1.36, Math.PI * 0.26);
+    door.rotateX(Math.PI / 2); add(door, paint(0xd5dce3, 0.35, 0.1));
+
+    // Low swept wings with winglets
+    const WX = 0.6, WY = -0.62, WZ = -1.6, HALF = 7.6, RC = 3.1, TC = 1.0, SW = 28, DH = 4;
+    const wingPos = (s) => [WX + s, WY + s * Math.tan(rad(DH)), WZ + s * Math.tan(rad(SW))];
+    for (const side of [1, -1]) {
+      add(sweptSurface({ span: HALF, root: RC, tip: TC, sweepDeg: SW, dihedralDeg: DH, thick: 0.11, side }), wingGrey, side * WX, WY, WZ);
+      const [tx, ty, tz] = wingPos(HALF);
+      const wl = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(TC, 0), new THREE.Vector2(TC + 0.45, 1.1), new THREE.Vector2(TC - 0.15, 1.1)]);
+      const wlGeo = new THREE.ExtrudeGeometry(wl, { depth: 0.06, bevelEnabled: false }); wlGeo.rotateY(-Math.PI / 2);
+      add(wlGeo, navy, side * (tx + 0.03), ty + 0.02, tz);
+    }
+    const fair = new THREE.SphereGeometry(1, 20, 10); fair.scale(1.0, 0.45, 2.6); add(fair, white, 0, -0.7, -0.3);
+    const chordAt = (s) => RC + (TC - RC) * (s / HALF);
+    const aileron = (side) => {
+      const s = 5.2, [lx, ly, lz] = wingPos(s);
+      const pv = new THREE.Group(); pv.position.set(side * lx, ly + 0.05, lz + chordAt(s) - 0.3); pv.rotation.y = -side * 0.27; g.add(pv);
+      const aGeo = new THREE.BoxGeometry(2.0, 0.05, 0.3); aGeo.translate(0, 0, 0.15); add(aGeo, wingGrey, 0, 0, 0, pv);
+      return pv;
+    };
+    const aileronL = aileron(-1), aileronR = aileron(1);
+
+    // Rear-mounted engines on short pylons
+    const fans = [];
+    for (const side of [1, -1]) {
+      const eg = new THREE.Group(); eg.position.set(side * 1.62, 0.55, 4.7); g.add(eg);
+      const nac = [[0.46, -1.5], [0.53, -1.35], [0.54, -0.6], [0.5, 0.6], [0.4, 1.3], [0.32, 1.5]];
+      const ng = new THREE.LatheGeometry(nac.map(([r, z]) => new THREE.Vector2(r, z)), 28); ng.rotateX(Math.PI / 2); add(ng, white, 0, 0, 0, eg);
+      add(new THREE.TorusGeometry(0.48, 0.05, 8, 28), grey, 0, 0, -1.5, eg);
+      const band = new THREE.LatheGeometry([[0.545, -0.9], [0.545, -0.6]].map(([r, z]) => new THREE.Vector2(r, z)), 28); band.rotateX(Math.PI / 2); add(band, navy, 0, 0, 0, eg);
+      const core = new THREE.LatheGeometry([[0.32, 1.45], [0.22, 1.8], [0.02, 1.95]].map(([r, z]) => new THREE.Vector2(r, z)), 20); core.rotateX(Math.PI / 2); add(core, metalDark, 0, 0, 0, eg);
+      const fan = new THREE.Group(); fan.position.set(0, 0, -1.35); eg.add(fan);
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.46, 28), paint(0x1b1e22, 0.6, 0.5)); disc.rotation.y = Math.PI; fan.add(disc);
+      const bl = new THREE.BoxGeometry(0.07, 0.38, 0.02);
+      for (let b = 0; b < 16; b++) { const m = new THREE.Mesh(bl, grey); const a = (b / 16) * Math.PI * 2; m.position.set(Math.sin(a) * 0.25, Math.cos(a) * 0.25, -0.02); m.rotation.z = -a; m.rotation.y = 0.5; fan.add(m); }
+      const sp = new THREE.ConeGeometry(0.13, 0.3, 16); sp.rotateX(-Math.PI / 2); add(sp, white, 0, 0, -0.15, fan);
+      fans.push(fan);
+      const pylon = new THREE.BoxGeometry(0.75, 0.16, 1.4); add(pylon, white, side * -0.62, 0, 0.1, eg);
+    }
+
+    // T-tail: swept fin with the tailplane on top
+    const finShape = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(2.6, 0), new THREE.Vector2(3.3, 2.6), new THREE.Vector2(2.3, 2.6)]);
+    const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.16, bevelEnabled: true, bevelSize: 0.04, bevelThickness: 0.04, bevelSegments: 2 });
+    finGeo.rotateY(-Math.PI / 2); finGeo.translate(0.08, 0, 0);
+    const vfin = add(finGeo, white, 0, 0.55, 4.8);
+    const finFlash = new THREE.Shape([new THREE.Vector2(0.9, 0.5), new THREE.Vector2(2.75, 0.5), new THREE.Vector2(3.05, 1.7), new THREE.Vector2(2.2, 1.7)]);
+    const ffGeo = new THREE.ExtrudeGeometry(finFlash, { depth: 0.26, bevelEnabled: false }); ffGeo.rotateY(-Math.PI / 2); ffGeo.translate(0.13, 0, 0);
+    add(ffGeo, navy, 0, 0.55, 4.8);
+    const rudder = new THREE.Group(); rudder.position.set(0, 0.6, 7.4); rudder.rotation.x = 0.26; g.add(rudder);
+    const rGeo = new THREE.BoxGeometry(0.12, 2.5, 0.5); rGeo.translate(0, 1.25, 0.25); add(rGeo, teal, 0, 0, 0, rudder);
+    const HSY = 3.16, HSZ = 6.95;
+    const elevator = new THREE.Group(); elevator.position.set(0, HSY + 0.01, HSZ + 1.35); g.add(elevator);
+    for (const side of [1, -1]) {
+      add(sweptSurface({ span: 3.1, root: 1.35, tip: 0.6, sweepDeg: 30, dihedralDeg: -2, thick: 0.1, side }), white, 0, HSY, HSZ);
+      const eGeo = new THREE.BoxGeometry(2.6, 0.04, 0.3); eGeo.translate(side * 1.5, 0, 0.15);
+      const em = add(eGeo, white, 0, 0, 0, elevator); em.rotation.set(0, -side * 0.33, 0);
+    }
+
+    // Gear: single main wheels under the wing roots, nosewheel under the cockpit
+    const gear = new THREE.Group();
+    const wheel = new THREE.CylinderGeometry(0.32, 0.32, 0.2, 18); wheel.rotateZ(Math.PI / 2);
+    for (const s of [1, -1]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.85, 8), grey); leg.position.set(s * 1.35, -1.0, 0.55); gear.add(leg);
+      const w = new THREE.Mesh(wheel, tyre); w.position.set(s * 1.42, -1.43, 0.55); gear.add(w);
+    }
+    const nleg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.8, 8), grey); nleg.position.set(0, -1.1, -6.0); gear.add(nleg);
+    const nw = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.16, 16), tyre); nw.geometry.rotateZ(Math.PI / 2); nw.position.set(0, -1.5, -6.0); gear.add(nw);
+    gear.traverse((o) => { o.castShadow = true; });
+    g.add(gear);
+
+    // Lights
+    const lamp = (c, x, y, z, r = 0.08) => { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), new THREE.MeshBasicMaterial({ color: c })); m.position.set(x, y, z); g.add(m); return m; };
+    const [tipX, tipY, tipZ] = wingPos(HALF);
+    lamp(0xff2020, -tipX - 0.05, tipY, tipZ + 0.3); lamp(0x20ff40, tipX + 0.05, tipY, tipZ + 0.3);
+    lamp(0xff3030, 0, -1.0, -1.0, 0.1);
+    const strobe = lamp(0xffffff, 0, HSY + 0.05, HSZ + 1.5, 0.1);
+
+    const prop = new THREE.Group(); prop.add(new THREE.Group()); g.add(prop);
+    g.userData = { prop, fans, gear, elevator, rudder, aileronL, aileronR, vfin, strobe, eye: [0.55, 6.0], chaseScale: 1.6 };
+    return g;
+  }
+
+  // ---------------------------------------------------------------------------
   // Scene setup and per-frame update
   // ---------------------------------------------------------------------------
   // Lighting presets: sun position (degrees), sky gradient, haze and light colours
@@ -844,7 +971,7 @@
       this.setTimeOfDay(SF.timeOfDay || "day");
       this.rings = buildRings(scene);
       // both aircraft are built up front; setAircraft() shows one
-      this.planes = { trainer: buildTrainer(), airliner: buildAirliner() };
+      this.planes = { trainer: buildTrainer(), airliner: buildAirliner(), bizjet: buildBizJet() };
       for (const k of Object.keys(this.planes)) { this.planes[k].visible = false; scene.add(this.planes[k]); }
       this.plane = this.planes.trainer;
       this.aircraft = "trainer";
