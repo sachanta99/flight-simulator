@@ -259,7 +259,7 @@
       if (this.appState === "flying") {
         this.hud.draw({
           state: rs, windSpeed: this.physics.windSpeedKts, windDir: this.physics.windDirDeg,
-          camName: CAMERA_NAMES[this.world.cameraMode], demo: this.demo ? this.autopilot.status : null, speedMult: this.autopilot.speedMult,
+          camName: CAMERA_NAMES[this.world.cameraMode], cockpit: this.world.cameraMode === 1, demo: this.demo ? this.autopilot.status : null, speedMult: this.autopilot.speedMult,
           flightTime: this.flightTime, rings: this.physics.rings, nextRing: next, passed: passed.size, fps: this.showFps ? this.fps : null,
         });
       } else {

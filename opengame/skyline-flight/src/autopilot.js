@@ -9,7 +9,9 @@
 
   const VS_SLEW_FPM_S = 700; // how fast the commanded vertical speed may change
   const PITCH_SLEW_DEG_S = 3; // how fast the commanded pitch attitude may change
-  const THROTTLE_SLEW_PER_S = 0.35; // how fast the autothrottle may move the lever
+  const THROTTLE_SLEW_PER_S = 0.25; // how fast the autothrottle may move the lever
+  const FLARE_AGL_FT = 30; // start of the landing flare
+  const BANK_SLEW_DEG_S = 7; // how fast the commanded bank angle may change (smooth roll-in and roll-out)
 
   class Autopilot {
     constructor() { this.speedMult = 1; this.reset(); }
@@ -20,7 +22,7 @@
       this.circuitTimer = 0;
       this.vsIntegral = 0;
       this.established = false;
-      this.vsCmd = null; this.pitchCmd = null; this.thrCmd = null;
+      this.vsCmd = null; this.pitchCmd = null; this.thrCmd = null; this.bankCmd = null; this.rollPitch = null;
       this.status = { phase: "TAKEOFF ROLL", detail: "Full power on Runway 36", waypointTarget: 0 };
     }
 
@@ -29,7 +31,7 @@
     compute(physics) {
       const s = physics.state, rings = physics.rings, n = rings.length;
       const ap = SF.world.airport;
-      const k = physics.ac.APPROACH_INITIAL_SPEED_KTS / 82;
+      const k = physics.ac.APPROACH_INITIAL_SPEED_KTS / 75;
       const st = this.status;
 
       if (s.crashed || s.scorecard) {
@@ -39,7 +41,7 @@
 
       // Phase transitions
       if (this.phase === "TAKEOFF_ROLL") {
-        if (s.iasKts >= 60 * k) this.phase = "CLIMB_OUT";
+        if (s.iasKts >= 55 * k) this.phase = "CLIMB_OUT";
       } else if (this.phase === "CLIMB_OUT") {
         if (s.aglFt >= 110 && s.gearDown) physics.toggleGear();
         if (s.altitudeFt >= 420 || s.pos[2] - ap.z <= -2200) { this.phase = "WAYPOINT_CIRCUIT"; this.waypointIdx = 0; }
@@ -53,19 +55,21 @@
       } else if (this.phase === "FINAL_APPROACH") {
         if (!s.gearDown) physics.toggleGear();
         if (s.flapsIdx !== 2) s.flapsIdx = 2;
-        if (s.aglFt <= 55 && s.pos[2] - ap.z <= 60) this.phase = "FLARE";
+        if (s.aglFt <= FLARE_AGL_FT && s.pos[2] - ap.z <= 60) this.phase = "FLARE";
       } else if (this.phase === "FLARE") {
         if (s.onGround) this.phase = "ROLLOUT";
       }
 
       // Control laws
       if (this.phase === "TAKEOFF_ROLL") {
-        st.phase = "TAKEOFF ROLL"; st.detail = `Runway 36 · Rotating at ${(60 * k).toFixed(0)} kt (${s.iasKts.toFixed(0)} kt)`;
+        st.phase = "TAKEOFF ROLL"; st.detail = `Runway 36 · Rotating at ${(55 * k).toFixed(0)} kt (${s.iasKts.toFixed(0)} kt)`;
         return { pitch: 0, roll: this.rollHold(s, 0), yaw: this.centerlineYaw(s, ap.x), throttleDirect: 1 };
       }
       if (this.phase === "CLIMB_OUT") {
         st.phase = "INITIAL CLIMB"; st.detail = "Gear retracting · Climbing to pattern";
-        return { pitch: this.pitchHold(s, 10.5), roll: this.bankForHeading(s, 0, 18), yaw: 0, throttleDirect: 1 };
+        // pitch for best-rate-of-climb speed (about 75 kt) instead of a fixed attitude
+        const climbPitch = clamp(8 + (s.iasKts - 75 * k) * 0.35, 3, 11);
+        return { pitch: this.pitchHold(s, climbPitch), roll: this.bankForHeading(s, 0, 15), yaw: 0, throttleDirect: 1 };
       }
       if (this.phase === "WAYPOINT_CIRCUIT") {
         const idx = Math.min(this.waypointIdx, n - 1);
@@ -74,10 +78,10 @@
         st.waypointTarget = idx;
         let targetKts;
         if (idx >= n - 2) {
-          targetKts = 80 * k;
+          targetKts = 75 * k;
           if (s.flapsIdx !== 1) s.flapsIdx = 1;
           if (!s.gearDown) physics.toggleGear();
-        } else targetKts = 96 * k;
+        } else targetKts = 92 * k;
         const axX = Math.sin(rad(wh)), axZ = -Math.cos(rad(wh));
         const relX = s.pos[0] - wx, relZ = s.pos[2] - wz;
         const along = relX * axX + relZ * axZ, crossD = relX * axZ - relZ * axX, distXZ = Math.hypot(relX, relZ);
@@ -88,10 +92,10 @@
         const altErrFt = (wy - s.pos[1]) * C.METERS_TO_FEET;
         const gs = Math.max(20, s.groundSpeedKts * C.KNOTS_TO_MPS);
         const tGo = Math.max(10, distXZ / gs);
-        const desiredVs = clamp((altErrFt * 60) / tGo + altErrFt * 1.5, -1100, 1500);
+        const desiredVs = clamp((altErrFt * 60) / tGo + altErrFt * 1.5, -700, 650);
         return {
           pitch: this.vsHold(s, desiredVs, -10, 15),
-          roll: this.bankForHeading(s, this.crabCorrected(s, targetHdg), 35),
+          roll: this.bankForHeading(s, this.crabCorrected(s, targetHdg), 25),
           yaw: 0, throttleDirect: this.autothrottle(s, targetKts),
         };
       }
@@ -110,8 +114,8 @@
           st.detail = "Positioning for a straight-in approach";
           return {
             pitch: this.vsHold(s, clamp(altErrFt * 2, -800, 800), -8, 12),
-            roll: this.bankForHeading(s, this.crabCorrected(s, targetHdg), 30),
-            yaw: 0, throttleDirect: this.autothrottle(s, 85 * k),
+            roll: this.bankForHeading(s, this.crabCorrected(s, targetHdg), 25),
+            yaw: 0, throttleDirect: this.autothrottle(s, 80 * k),
           };
         }
         st.detail = "3.0° PAPI glideslope · Flaps 30° · Gear down";
@@ -125,14 +129,16 @@
         return {
           pitch: this.vsHold(s, desiredVs, -8, 9),
           roll: this.bankForHeading(s, desiredHdg, 15),
-          yaw: 0, throttleDirect: this.autothrottle(s, 70 * k),
+          yaw: 0, throttleDirect: this.autothrottle(s, 64 * k),
         };
       }
       if (this.phase === "FLARE") {
         st.phase = "LANDING FLARE"; st.detail = "Flaring for Runway 36 touchdown";
         const agl = s.aglFt;
-        const targetVs = clamp(-90 - agl * 5, -360, -90);
-        const flarePitch = clamp(s.pitchDeg + (targetVs - s.vsFpm) * 0.02, 1.5, 9);
+        const targetVs = clamp(-80 - agl * 9, -450, -80);
+        // raise the nose progressively so the mains touch first, nose high, as the speed bleeds off
+        const minPitch = 1.5 + 4.5 * clamp(1 - agl / FLARE_AGL_FT, 0, 1);
+        const flarePitch = clamp(s.pitchDeg + (targetVs - s.vsFpm) * 0.02, minPitch, 9);
         const x = s.pos[0] - ap.x;
         const hdgOff = wrap180(s.headingDeg);
         const vxDes = clamp(-x * 0.12, -3, 3);
@@ -142,11 +148,15 @@
           pitch: clamp((flarePitch - s.pitchDeg) * 0.35 - s.angVel[1] * 0.6 + 0.15, -1, 1),
           roll: decrab ? this.rollHold(s, 0) : this.bankForHeading(s, desiredHdg, 8),
           yaw: decrab ? this.centerlineYaw(s, ap.x) : 0,
-          throttleDirect: agl < 12 ? 0 : this.autothrottle(s, 64 * k),
+          // ease the power off to idle through the flare rather than chopping it
+          throttleDirect: agl < 20 ? (this.thrCmd = Math.max(0, (this.thrCmd || 0) - 0.3 * C.PHYSICS_DT)) : this.autothrottle(s, 62 * k),
         };
       }
       st.phase = "ROLLOUT & BRAKING"; st.detail = `Decelerating to full stop (${s.groundSpeedKts.toFixed(0)} kt)`;
-      return { pitch: this.pitchHold(s, 0), roll: this.rollHold(s, 0), yaw: this.centerlineYaw(s, ap.x), throttleDirect: 0, brakes: true };
+      // lower the nosewheel gently after the mains touch, then brake
+      if (this.rollPitch == null) this.rollPitch = s.pitchDeg;
+      this.rollPitch = Math.max(0, this.rollPitch - 2.5 * C.PHYSICS_DT);
+      return { pitch: this.pitchHold(s, this.rollPitch), roll: this.rollHold(s, 0), yaw: this.centerlineYaw(s, ap.x), throttleDirect: 0, brakes: this.rollPitch < 1 };
     }
 
     rollHold(s, target) { return clamp((target - s.rollDeg) * 0.095 - s.angVel[0] * 0.42, -1, 1); }
@@ -155,7 +165,14 @@
       const actual = mod(deg(Math.atan2(s.vel[0], -s.vel[2])), 360);
       return mod(track - wrap180(actual - s.headingDeg), 360);
     }
-    bankForHeading(s, hdg, maxBank = 28) { return this.rollHold(s, clamp(wrap180(hdg - s.headingDeg) * 1.15, -maxBank, maxBank)); }
+    /** Bank towards a heading like a pilot would: bank angle eased in and out at a few degrees per second. */
+    bankForHeading(s, hdg, maxBank = 25) {
+      const want = clamp(wrap180(hdg - s.headingDeg) * 1.0, -maxBank, maxBank);
+      if (this.bankCmd == null) this.bankCmd = s.rollDeg;
+      const step = BANK_SLEW_DEG_S * C.PHYSICS_DT;
+      this.bankCmd += clamp(want - this.bankCmd, -step, step);
+      return this.rollHold(s, this.bankCmd);
+    }
     pitchHold(s, target) { return clamp((target - s.pitchDeg) * 0.14 - s.angVel[1] * 0.5, -1, 1); }
     vsHold(s, targetVs, minPitch, maxPitch) {
       const dt = C.PHYSICS_DT;

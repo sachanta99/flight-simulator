@@ -40,7 +40,10 @@
       const fs = (n) => Math.round(n * sc);
 
       // ---- pitch ladder and horizon (rotates with bank) ----
+      // Drawn only in the cockpit view, where it lines up with the real horizon; in the outside views
+      // it would sit over the aircraft and disagree with the scene.
       const pxPerDeg = (H / 62) * 1.0;
+      if (info.cockpit) {
       g.save();
       g.beginPath(); g.rect(cx - 260 * sc, cy - 200 * sc, 520 * sc, 400 * sc); g.clip();
       g.translate(cx, cy); g.rotate(-rad(s.rollDeg));
@@ -74,6 +77,7 @@
         g.strokeStyle = col; g.beginPath(); g.arc(fx, fy, 7 * sc, 0, Math.PI * 2);
         g.moveTo(fx - 18 * sc, fy); g.lineTo(fx - 7 * sc, fy); g.moveTo(fx + 7 * sc, fy); g.lineTo(fx + 18 * sc, fy); g.moveTo(fx, fy - 7 * sc); g.lineTo(fx, fy - 14 * sc);
         g.stroke();
+      }
       }
 
       // ---- heading tape ----
@@ -114,7 +118,8 @@
         g.fillStyle = "rgba(4,10,8,0.92)"; g.fillRect(bx, cy - 15 * sc, bw, 30 * sc);
         g.strokeStyle = col; g.lineWidth = 1.5; g.strokeRect(bx, cy - 15 * sc, bw, 30 * sc);
       };
-      const spdX = cx - 340 * sc, altX = cx + 340 * sc - tapeW;
+      const tapeOff = info.cockpit ? 340 * sc : Math.max(340 * sc, Math.min(W / 2 - 40 * sc, 560 * sc));
+      const spdX = cx - tapeOff, altX = cx + tapeOff - tapeW;
       drawTape(spdX, s.iasKts, 10, "IAS KTS", 40 / (tapeH / 2), true);
       this.text(`${Math.round(s.iasKts)}`.padStart(3, "0"), spdX + tapeW / 2 - 6 * sc, cy, fs(20), s.stallWarning ? ALERT : col, "center", "700");
       drawTape(altX, Math.max(0, s.altitudeFt), 100, "ALT FT", 400 / (tapeH / 2), false);
@@ -157,7 +162,8 @@
       const row = (i, label, val, c = col) => { this.text(label, bx + 10 * sc, by + (18 + 22 * i) * sc, fs(14), c); this.text(val, bx + 100 * sc, by + (18 + 22 * i) * sc, fs(14), c); };
       row(0, "THR", `${Math.round(s.throttle * 100)}%`);
       g.strokeStyle = col; g.strokeRect(bx + 160 * sc, by + 12 * sc, 80 * sc, 12 * sc); g.fillStyle = col; g.fillRect(bx + 160 * sc, by + 12 * sc, 80 * sc * s.throttle, 12 * sc);
-      row(1, "FLAPS", `${C.FLAP_ANGLES_DEG[s.flapsIdx]}°`);
+      const flapSel = C.FLAP_ANGLES_DEG[s.flapsIdx], flapNow = s.flapPos != null ? s.flapPos : flapSel;
+      row(1, "FLAPS", Math.abs(flapNow - flapSel) > 0.5 ? `${Math.round(flapNow)}° → ${flapSel}°` : `${flapSel}°`, Math.abs(flapNow - flapSel) > 0.5 ? WARN : col);
       row(2, "TRIM", `${s.pitchTrim >= 0 ? "+" : ""}${Math.round(s.pitchTrim * 100)}`);
       g.strokeRect(bx + 160 * sc, by + 56 * sc, 80 * sc, 12 * sc); g.fillRect(bx + 198 * sc + s.pitchTrim * 38 * sc, by + 56 * sc, 5 * sc, 12 * sc);
       row(3, "GEAR", s.gearPos > 0.99 ? "DOWN" : s.gearPos < 0.01 ? "UP" : "MOVING", s.gearPos > 0.99 ? col : WARN);
