@@ -10,7 +10,7 @@ A browser port of the Skyline 3D Flight Simulator, packaged as an [OpenGame](htt
 - **From a local server:** `python -m http.server` in this folder, then open http://localhost:8000.
 - **In OpenGame:** copy this folder to `$MOTION_DATA_DIR/games/skyline-flight/` and it shows up in the Game Studio. There you can run validate, playtest and publish on it.
 
-Add `?demo`, `?free` or `?approach` to the URL to skip the menu, and `?fps` to show the frame rate.
+Add `?demo`, `?free` or `?approach` to the URL to skip the menu, `?tod=day`, `?tod=golden` or `?tod=sunset` to pick the sky, and `?fps` to show the frame rate.
 
 ## What's in this first stage
 
@@ -18,6 +18,7 @@ Add `?demo`, `?free` or `?approach` to the URL to skip the menu, and `?fps` to s
 - Skyline Field (runway with markings, PAPI lights, taxiway, terminal, tower and hangars), Skyline town, the lake, hills, the mountain ring, about 9,000 trees and clouds.
 - Free Flight with the eight-ring practice circuit, the Final Approach Challenge, and Demo Flight (the autopilot flies the circuit and lands; Space gives 2x speed).
 - Vector HUD with speed and altitude tapes, pitch ladder, flight path marker, heading tape, navigation box, trim, flight clock and a landing scorecard.
+- Three skies (golden hour, sunset, midday) and colourful crop fields.
 - Chase, cockpit and free-orbit cameras. Keyboard and gamepad. Synthesized engine, wind and stall-horn sound.
 
 Still to port: the other three cities and their airports, the six city-to-city routes, the Aerobatic and Jet aircraft, and cars and people.
@@ -34,6 +35,7 @@ Still to port: the other three cities and their airports, the six city-to-city r
 | T | Auto-trim |
 | G, F, B | Gear, flaps, brakes (airbrake in the air) |
 | C | Camera: chase, cockpit, free orbit (drag to orbit, wheel to zoom) |
+| N | Sky: golden hour, sunset, midday (also on the menu; remembered) |
 | R, Esc, M | Restart, pause, main menu (from pause or the scorecard) |
 | F3 | Frame rate |
 
@@ -52,4 +54,4 @@ Still to port: the other three cities and their airports, the six city-to-city r
 
 ## Testing
 
-In the browser console, `SF.runHeadlessDemo()` flies the whole demo without rendering and returns the scorecard. It should be grade A after about 465 s of simulated time. `SF.advance(seconds)` jumps the running game forward.
+In the browser console, `SF.runHeadlessDemo()` flies the whole demo without rendering and returns the scorecard. It should be grade A after about 615 s of simulated time. `SF.advance(seconds)` jumps the running game forward.

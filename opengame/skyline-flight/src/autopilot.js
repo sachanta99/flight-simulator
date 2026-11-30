@@ -41,9 +41,11 @@
 
       // Phase transitions
       if (this.phase === "TAKEOFF_ROLL") {
+        if (s.flapsIdx !== 1) s.flapsIdx = 1; // 15° flaps for a shorter takeoff roll
         if (s.iasKts >= 55 * k) this.phase = "CLIMB_OUT";
       } else if (this.phase === "CLIMB_OUT") {
         if (s.aglFt >= 110 && s.gearDown) physics.toggleGear();
+        if (s.aglFt >= 300 && s.flapsIdx !== 0) s.flapsIdx = 0;
         if (s.altitudeFt >= 420 || s.pos[2] - ap.z <= -2200) { this.phase = "WAYPOINT_CIRCUIT"; this.waypointIdx = 0; }
       } else if (this.phase === "WAYPOINT_CIRCUIT") {
         this.circuitTimer += C.PHYSICS_DT;
@@ -67,8 +69,8 @@
       }
       if (this.phase === "CLIMB_OUT") {
         st.phase = "INITIAL CLIMB"; st.detail = "Gear retracting · Climbing to pattern";
-        // pitch for best-rate-of-climb speed (about 75 kt) instead of a fixed attitude
-        const climbPitch = clamp(8 + (s.iasKts - 75 * k) * 0.35, 3, 11);
+        // Climb at about 80 kt (best rate) by trading pitch for speed, full power
+        const climbPitch = s.aglFt < 60 ? 10 : clamp(7 + (s.iasKts - 80 * k) * 0.35, 3, 11);
         return { pitch: this.pitchHold(s, climbPitch), roll: this.bankForHeading(s, 0, 15), yaw: 0, throttleDirect: 1 };
       }
       if (this.phase === "WAYPOINT_CIRCUIT") {
@@ -81,7 +83,7 @@
           targetKts = 75 * k;
           if (s.flapsIdx !== 1) s.flapsIdx = 1;
           if (!s.gearDown) physics.toggleGear();
-        } else targetKts = 92 * k;
+        } else targetKts = 95 * k;
         const axX = Math.sin(rad(wh)), axZ = -Math.cos(rad(wh));
         const relX = s.pos[0] - wx, relZ = s.pos[2] - wz;
         const along = relX * axX + relZ * axZ, crossD = relX * axZ - relZ * axX, distXZ = Math.hypot(relX, relZ);
@@ -92,17 +94,17 @@
         const altErrFt = (wy - s.pos[1]) * C.METERS_TO_FEET;
         const gs = Math.max(20, s.groundSpeedKts * C.KNOTS_TO_MPS);
         const tGo = Math.max(10, distXZ / gs);
-        const desiredVs = clamp((altErrFt * 60) / tGo + altErrFt * 1.5, -700, 650);
+        const desiredVs = clamp((altErrFt * 60) / tGo + altErrFt * 1.5, -700, 700);
         return {
           pitch: this.vsHold(s, desiredVs, -10, 15),
-          roll: this.bankForHeading(s, this.crabCorrected(s, targetHdg), 25),
+          roll: this.bankForHeading(s, this.crabCorrected(s, targetHdg), 30),
           yaw: 0, throttleDirect: this.autothrottle(s, targetKts),
         };
       }
       if (this.phase === "FINAL_APPROACH") {
         st.phase = "FINAL APPROACH";
         const x = s.pos[0] - ap.x, z = s.pos[2] - ap.z;
-        const distToAim = z - (C.IDEAL_TOUCHDOWN_Z + 200);
+        const distToAim = z - (C.IDEAL_TOUCHDOWN_Z + 100);
         let hdgOff = wrap180(s.headingDeg);
         if (!this.established && Math.abs(x) < 200 && Math.abs(hdgOff) < 25 && distToAim > 1200) this.established = true;
         if (!this.established) {

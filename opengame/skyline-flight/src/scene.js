@@ -33,10 +33,16 @@
   // ---------------------------------------------------------------------------
   // Procedural textures
   // ---------------------------------------------------------------------------
-  // Crop colours for the patchwork: wheat, gold, lime, emerald, mint, rust, rose, lavender, and plain meadow (weighted)
-  const FIELD_COLOURS = ["#f6e3a1", "#f2cf5e", "#c9e86a", "#86d873", "#9fe8c4", "#f0a35e", "#f2a7b6", "#c7b4f2", "#a8d880", "#a8d880", "#b6e08a"];
-
-  /** Multi-coloured field patchwork with hedgerows and fine speckle; tiles every GROUND_TILE metres. */
+  // Crop tints (multiplied with the terrain colour), each with a weight: grass, lush, dark, wheat, canola,
+  // ploughed, plus brighter accents for a multi-coloured patchwork: lime, rust, rose, lavender, mint
+  const FIELD_TINTS = [[0.76, 0.84, 0.66], [0.70, 0.88, 0.58], [0.56, 0.72, 0.50], [1.0, 0.86, 0.50], [1.0, 0.95, 0.34], [0.86, 0.66, 0.50],
+    [0.80, 0.95, 0.40], [1.0, 0.64, 0.38], [1.0, 0.68, 0.74], [0.80, 0.72, 1.0], [0.62, 0.95, 0.80]];
+  const FIELD_WEIGHTS = [0.2, 0.14, 0.08, 0.14, 0.07, 0.09, 0.08, 0.06, 0.05, 0.05, 0.04];
+  function pickFieldTint(u) {
+    for (let i = 0; i < FIELD_WEIGHTS.length; i++) { if (u < FIELD_WEIGHTS[i]) return FIELD_TINTS[i]; u -= FIELD_WEIGHTS[i]; }
+    return FIELD_TINTS[0];
+  }
+  /** Field patchwork with hedgerows and fine speckle; tiles every GROUND_TILE metres. */
   function groundTexture() {
     return canvasTexture(1024, (g, n) => {
       const r = rng(7);
@@ -46,7 +52,9 @@
           const split = cs * (0.25 + 0.5 * r());
           const vertical = r() < 0.5;
           for (let k = 0; k < 2; k++) {
-            g.fillStyle = FIELD_COLOURS[Math.floor(r() * FIELD_COLOURS.length)];
+            const c = pickFieldTint(r());
+            const v = 0.9 + 0.1 * r();
+            g.fillStyle = `rgb(${Math.floor(c[0] * v * 255)},${Math.floor(c[1] * v * 255)},${Math.floor(c[2] * v * 255)})`;
             if (vertical) g.fillRect(i * cs + (k ? split : 0), j * cs, k ? cs - split : split, cs);
             else g.fillRect(i * cs, j * cs + (k ? split : 0), cs, k ? cs - split : split);
           }
@@ -186,6 +194,20 @@
     geo.setAttribute("color", new THREE.BufferAttribute(cols, 3));
     geo.computeVertexNormals();
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: groundTexture() });
+    // Break up the visible tile repeat: blend the field texture with a second copy that is
+    // rotated, offset and scaled, and fade the field pattern out with distance.
+    mat.onBeforeCompile = (sh) => {
+      sh.fragmentShader = sh.fragmentShader.replace("#include <map_fragment>", `
+        #ifdef USE_MAP
+          vec2 uvB = mat2(0.799, -0.602, 0.602, 0.799) * vMapUv * 0.43 + vec2(0.37, 0.11);
+          vec3 tA = texture2D(map, vMapUv).rgb;
+          vec3 tB = texture2D(map, uvB).rgb;
+          float far = smoothstep(2500.0, 12000.0, length(vViewPosition));
+          float lb = dot(tB, vec3(0.3, 0.5, 0.2)) / 0.75;
+          vec3 tex = mix(mix(tA, tA * lb, 0.5), vec3(0.78, 0.82, 0.66), far * 0.7);
+          diffuseColor.rgb *= tex;
+        #endif`);
+    };
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     scene.add(mesh);
@@ -457,6 +479,7 @@
       }
     }
     scene.add(group);
+    return group;
   }
 
   function buildRings(scene) {
@@ -475,118 +498,125 @@
   // ---------------------------------------------------------------------------
   function buildTrainer() {
     const g = new THREE.Group();
-    const white = new THREE.MeshLambertMaterial({ color: 0xf2f4f6 });
-    const red = new THREE.MeshLambertMaterial({ color: 0xff7417 }); // orange livery
-    const blue = new THREE.MeshLambertMaterial({ color: 0x12b5b0 }); // teal stripe
-    const dark = new THREE.MeshLambertMaterial({ color: 0x22262c });
-    const glass = new THREE.MeshLambertMaterial({ color: 0x2c5f8a, emissive: 0x0d2438 });
-    const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    const paint = (color, rough = 0.38, metal = 0.15) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
+    const white = paint(0xf4f5f7), red = paint(0xff6a14), blue = paint(0x0fa8a8); // orange and teal livery
+    const dark = paint(0x1d2025, 0.7, 0.3), tyre = paint(0x111214, 0.9, 0);
+    const glass = new THREE.MeshStandardMaterial({ color: 0x0f1c2a, roughness: 0.05, metalness: 0.9, envMapIntensity: 1.5 });
+    const add = (geo, mat, x = 0, y = 0, z = 0) => {
       const m = new THREE.Mesh(geo, mat);
-      m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
-      m.castShadow = true;
+      m.position.set(x, y, z);
+      m.castShadow = true; m.receiveShadow = true;
       g.add(m);
       return m;
     };
-    const metal = new THREE.MeshLambertMaterial({ color: 0x9aa1a8 });
-
-    // Fuselage: a lathe profile (radius along the length) squashed into a taller-than-wide section.
-    // Lathe runs along +Y; it is turned so +Y points to the tail (+Z). Stations from the spinner back.
-    const prof = [[0, -4.25], [0.42, -4.05], [0.58, -3.6], [0.66, -2.8], [0.7, -1.6], [0.68, -0.6], [0.6, 0.4], [0.46, 1.6], [0.3, 2.9], [0.18, 3.9], [0.05, 4.25]];
-    const lathe = new THREE.LatheGeometry(prof.map(([r, z]) => new THREE.Vector2(r, z)), 24);
-    lathe.rotateX(Math.PI / 2);
-    lathe.scale(0.92, 1.12, 1);
-    add(lathe, white, 0, 0, 0);
-    // painted stripe and red nose cowl
-    const stripe = new THREE.LatheGeometry(prof.slice(2, 9).map(([r, z]) => new THREE.Vector2(r + 0.012, z)), 24, Math.PI * 0.42, Math.PI * 0.16);
-    stripe.rotateX(Math.PI / 2); stripe.scale(0.92, 1.12, 1);
-    add(stripe, blue, 0, 0, 0);
-    const stripeL = new THREE.LatheGeometry(prof.slice(2, 9).map(([r, z]) => new THREE.Vector2(r + 0.012, z)), 24, Math.PI * 1.42, Math.PI * 0.16);
-    stripeL.rotateX(Math.PI / 2); stripeL.scale(0.92, 1.12, 1);
-    add(stripeL, blue, 0, 0, 0);
-    const cowl = new THREE.LatheGeometry(prof.slice(0, 4).map(([r, z]) => new THREE.Vector2(r + 0.01, z)), 24);
-    cowl.rotateX(Math.PI / 2); cowl.scale(0.92, 1.12, 1);
-    add(cowl, red, 0, 0, 0);
-    const spinner = new THREE.ConeGeometry(0.2, 0.42, 16); spinner.rotateX(-Math.PI / 2);
-    add(spinner, red, 0, 0, -4.42);
-    // cabin glazing: windscreen and side windows as a smooth canopy
-    const canopy = new THREE.SphereGeometry(0.62, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2);
-    canopy.scale(1.15, 0.9, 2.1);
-    add(canopy, glass, 0, 0.3, -1.15);
-
-    // High wing: airfoil section extruded along the span, with red tips and visible struts
-    const af = new THREE.Shape();
-    const chord = 1.55, tmax = 0.19;
-    af.moveTo(0, 0);
-    for (let i = 1; i <= 20; i++) { const x = i / 20; af.lineTo(x * chord, 5 * tmax * (0.2969 * Math.sqrt(x) - 0.126 * x - 0.3516 * x * x + 0.2843 * x ** 3 - 0.1015 * x ** 4) * chord * 0.6); }
-    for (let i = 19; i >= 0; i--) { const x = i / 20; af.lineTo(x * chord, -1.2 * tmax * (0.2969 * Math.sqrt(x) - 0.126 * x - 0.3516 * x * x + 0.2843 * x ** 3 - 0.1015 * x ** 4) * chord * 0.6); }
-    const wingPanel = (span, mat, x0) => {
-      const geo = new THREE.ExtrudeGeometry(af, { depth: span, bevelEnabled: false, steps: 1 });
-      geo.rotateY(-Math.PI / 2); // chord along +Z (aft), span along X
-      return add(geo, mat, x0, 0.98, -1.75);
+    // Fuselage: a lathe profile (radius, station along the body; nose at -Z), slightly taller than wide
+    const prof = [[0, -4.2], [0.36, -4.12], [0.55, -3.85], [0.63, -3.3], [0.67, -2.3], [0.67, -0.9], [0.6, 0.4], [0.45, 1.9], [0.28, 3.3], [0.14, 4.15], [0.02, 4.3]];
+    const pts = prof.map(([r, y]) => new THREE.Vector2(r, y));
+    const bodyGeo = new THREE.LatheGeometry(pts, 32);
+    bodyGeo.rotateX(Math.PI / 2);
+    bodyGeo.scale(0.92, 1.12, 1);
+    add(bodyGeo, white, 0, 0, 0.3);
+    // Cheat lines: thin slices of a slightly larger lathe along each side
+    const stripePts = prof.slice(2, 9).map(([r, y]) => new THREE.Vector2(r * 1.012, y));
+    for (const phi of [Math.PI * 0.47, Math.PI * 1.47]) {
+      const sg = new THREE.LatheGeometry(stripePts, 32, phi, Math.PI * 0.06);
+      sg.rotateX(Math.PI / 2); sg.scale(0.92, 1.12, 1);
+      add(sg, blue, 0, 0, 0.3);
+      const sg2 = new THREE.LatheGeometry(stripePts, 32, phi + Math.PI * 0.065, Math.PI * 0.025);
+      sg2.rotateX(Math.PI / 2); sg2.scale(0.92, 1.12, 1);
+      add(sg2, red, 0, 0, 0.3);
+    }
+    // Spinner and cowling lip
+    const spin = new THREE.ConeGeometry(0.24, 0.55, 20);
+    spin.rotateX(-Math.PI / 2);
+    add(spin, red, 0, 0, -4.15);
+    // Cabin glass: a flattened dome under the wing, plus side windows
+    const canopy = new THREE.SphereGeometry(0.66, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+    canopy.scale(0.98, 0.62, 1.9);
+    add(canopy, glass, 0, 0.42, -1.25);
+    // Wing: extruded airfoil (leading edge forward), with red tips
+    const airfoil = (chord, thick) => {
+      const s = new THREE.Shape();
+      s.moveTo(0, 0);
+      s.bezierCurveTo(chord * 0.3, thick * 0.55, chord * 0.75, thick * 1.0, chord, thick * 0.25);
+      s.bezierCurveTo(chord * 0.98, -thick * 0.2, chord * 0.6, -thick * 0.25, 0, 0);
+      return s;
     };
-    wingPanel(4.6, white, 4.6); wingPanel(4.6, white, 0.0); // two inner panels meet at the centreline
-    wingPanel(0.9, red, 5.5); wingPanel(0.9, red, -4.6);
-    for (const sx of [1, -1]) {
-      const strut = new THREE.CylinderGeometry(0.045, 0.045, 2.75, 6);
-      const m = add(strut, metal, sx * 1.75, 0.27, -1.0);
-      m.rotation.z = -sx * 1.04;
+    const wingGeo = (span, chord, thick) => {
+      const geo = new THREE.ExtrudeGeometry(airfoil(chord, thick), { depth: span, bevelEnabled: false, curveSegments: 10 });
+      geo.rotateY(Math.PI / 2); // chord along -Z (leading edge forward), span along +X
+      geo.translate(-span / 2, 0, 0);
+      return geo;
+    };
+    const wing = add(wingGeo(9.6, 1.6, 0.2), white, 0, 0.92, -0.25);
+    const tipL = add(wingGeo(0.8, 1.6, 0.2), red, -5.2, 0.92, -0.25);
+    const tipR = add(wingGeo(0.8, 1.6, 0.2), red, 5.2, 0.92, -0.25);
+    // Struts from the lower fuselage to the wing
+    for (const sx of [-1, 1]) {
+      const strut = new THREE.CylinderGeometry(0.04, 0.05, 2.25, 8);
+      const m = add(strut, white, sx * 1.35, 0.25, -1.05);
+      m.rotation.z = sx * 1.06;
     }
-
-    // Tail: swept fin and tapered tailplane as extruded outlines, with hinged control surfaces
-    const fin = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(1.2, 0), new THREE.Vector2(1.2, 1.4), new THREE.Vector2(0.6, 1.4)].map((v) => v));
-    const finGeo = new THREE.ExtrudeGeometry(fin, { depth: 0.08, bevelEnabled: false });
-    finGeo.rotateY(-Math.PI / 2); finGeo.translate(0.04, 0, 0);
-    const vfin = add(finGeo, white, 0, 0.2, 2.75);
-    const hs = new THREE.Shape([new THREE.Vector2(-1.9, 0.75), new THREE.Vector2(-1.9, 0.25), new THREE.Vector2(-0.2, -0.1), new THREE.Vector2(0.2, -0.1), new THREE.Vector2(1.9, 0.25), new THREE.Vector2(1.9, 0.75)]);
-    const hsGeo = new THREE.ExtrudeGeometry(hs, { depth: 0.07, bevelEnabled: false });
-    hsGeo.rotateX(Math.PI / 2);
-    const hstab = add(hsGeo, white, 0, 0.16, 2.95);
-    const hinged = (geo, mat, x, y, z) => { const pivot = new THREE.Group(); pivot.position.set(x, y, z); const m = new THREE.Mesh(geo, mat); m.castShadow = true; pivot.add(m); g.add(pivot); return { pivot, m }; };
-    const elevGeo = new THREE.BoxGeometry(3.7, 0.05, 0.42); elevGeo.translate(0, 0, 0.21);
-    const elevator = hinged(elevGeo, red, 0, 0.13, 3.72).pivot;
-    const rudGeo = new THREE.BoxGeometry(0.06, 1.4, 0.42); rudGeo.translate(0, 0.7, 0.21);
-    const rudder = hinged(rudGeo, red, 0, 0.2, 3.95).pivot;
-    const ailGeo = new THREE.BoxGeometry(2.3, 0.05, 0.36); ailGeo.translate(0, 0, 0.18);
-    const aileronL = hinged(ailGeo, white, -3.5, 0.98, -0.57).pivot;
-    const aileronR = hinged(ailGeo, white, 3.5, 0.98, -0.57).pivot;
-
-    // Gear: spring-steel main legs with wheel fairings, and a nose leg (scaled with gearPos)
+    // Tail: horizontal stabiliser, fin with a rudder, painted red
+    const hstab = add(wingGeo(3.6, 1.0, 0.09), white, 0, 0.18, 4.1);
+    const elevator = add(new THREE.BoxGeometry(3.5, 0.05, 0.42), white, 0, 0.18, 4.32);
+    const finShape = new THREE.Shape();
+    finShape.moveTo(0, 0); finShape.lineTo(1.35, 0); finShape.lineTo(0.95, 1.45); finShape.lineTo(0.45, 1.45); finShape.lineTo(0, 0);
+    const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.08, bevelEnabled: false });
+    finGeo.rotateY(-Math.PI / 2);
+    finGeo.translate(0.04, 0, 0);
+    const vfin = add(finGeo, red, 0, 0.3, 3.0);
+    const rudder = add(new THREE.BoxGeometry(0.07, 1.35, 0.38), red, 0, 1.0, 4.42);
+    const aileronL = add(new THREE.BoxGeometry(2.4, 0.05, 0.32), white, -3.5, 0.95, 0.15);
+    const aileronR = add(new THREE.BoxGeometry(2.4, 0.05, 0.32), white, 3.5, 0.95, 0.15);
+    // Landing gear with wheel fairings (scaled out of sight when retracted)
     const gear = new THREE.Group();
-    const wheel = new THREE.CylinderGeometry(0.3, 0.3, 0.18, 16); wheel.rotateZ(Math.PI / 2);
-    const fairing = new THREE.SphereGeometry(0.3, 14, 10); fairing.scale(0.55, 0.8, 1.6);
-    for (const sx of [1, -1]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.0, 0.16), metal);
-      leg.position.set(sx * 0.8, -0.97, -0.55); leg.rotation.z = sx * 0.97;
-      const w = new THREE.Mesh(wheel, dark); w.position.set(sx * 1.2, -1.33, -0.55);
-      const f = new THREE.Mesh(fairing, white); f.position.set(sx * 1.2, -1.27, -0.55);
-      gear.add(leg, w, f);
+    const wheel = new THREE.CylinderGeometry(0.3, 0.3, 0.18, 18);
+    wheel.rotateZ(Math.PI / 2);
+    const fairing = new THREE.SphereGeometry(0.34, 16, 10);
+    fairing.scale(0.55, 0.75, 1.5);
+    for (const [x, z, legLen] of [[-1.15, -0.55, 0.95], [1.15, -0.55, 0.95], [0, -3.25, 0.7]]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, legLen, 8), dark);
+      leg.position.set(x, -0.35 - legLen / 2, z);
+      if (x) leg.rotation.z = -Math.sign(x) * 0.45, leg.position.x = x * 0.75;
+      const w = new THREE.Mesh(wheel, tyre);
+      w.position.set(x, -1.35, z);
+      const f = new THREE.Mesh(fairing, white);
+      f.position.set(x, -1.3, z - 0.05);
+      for (const m of [leg, w, f]) { m.castShadow = true; gear.add(m); }
     }
-    const nleg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.75, 8), metal); nleg.position.set(0, -1.0, -3.35);
-    const nw = new THREE.Mesh(wheel, dark); nw.position.set(0, -1.36, -3.35); nw.scale.set(0.9, 0.85, 0.85);
-    gear.add(nleg, nw);
-    gear.traverse((o) => { o.castShadow = true; });
-    g.add(gear);
 
-    // Propeller: two tapered blades plus a faint disc that shows when it spins fast
+    g.add(gear);
+    // Propeller: two blades when idling, a translucent disc when spinning
     const prop = new THREE.Group();
-    prop.position.set(0, 0, -4.3);
-    const bladeShape = new THREE.Shape([new THREE.Vector2(-0.07, 0), new THREE.Vector2(0.07, 0), new THREE.Vector2(0.1, 0.35), new THREE.Vector2(0.05, 0.95), new THREE.Vector2(-0.03, 0.95), new THREE.Vector2(-0.09, 0.35)]);
-    const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, { depth: 0.03, bevelEnabled: false });
-    const b1 = new THREE.Mesh(bladeGeo, dark), b2 = new THREE.Mesh(bladeGeo, dark);
-    b2.rotation.z = Math.PI;
-    const blades = new THREE.Group(); blades.add(b1, b2);
-    prop.add(blades);
-    const disc = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.95, 32), new THREE.MeshBasicMaterial({ color: 0x1a1a1a, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false }));
+    prop.position.set(0, 0, -4.35);
+    const blade = new THREE.BoxGeometry(0.14, 1.85, 0.04);
+    prop.add(new THREE.Mesh(blade, dark));
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(0.95, 32), new THREE.MeshBasicMaterial({ color: 0x30343a, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }));
     prop.add(disc);
     g.add(prop);
-    // model origin sits at the CG; sim position is at gear height above ground
-    g.userData = { prop, gear, elevator, rudder, aileronL, aileronR, hstab, vfin };
+    // Navigation lights: red left tip, green right tip, white strobe on the tail
+    const nav = (c, x, y, z) => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), new THREE.MeshBasicMaterial({ color: c })); m.position.set(x, y, z); g.add(m); return m; };
+    nav(0xff2020, -5.62, 0.98, -0.95); nav(0x20ff40, 5.62, 0.98, -0.95);
+    const strobe = nav(0xffffff, 0, 1.78, 4.55);
+    g.userData = { prop, gear, elevator, rudder, aileronL, aileronR, hstab, vfin, strobe };
     return g;
   }
 
   // ---------------------------------------------------------------------------
   // Scene setup and per-frame update
   // ---------------------------------------------------------------------------
+  // Lighting presets: sun position (degrees), sky gradient, haze and light colours
+  const TIME_OF_DAY = {
+    day: { label: "Midday", elev: 52, azim: 145, zenith: 0x3f74ba, horizon: 0xc3d5e4, glow: 0xfff4dc, glowAmt: 0.25, curve: 0.45, fog: 0xc3d5e4, fogDensity: 0.000062,
+      sun: 0xfff0d6, sunInt: 2.6, hemiSky: 0xcfe3f7, hemiGround: 0x828a64, hemiInt: 0.75, disc: 0xfff1c8, discSize: 3000, exposure: 1.05, cloud: 0xffffff, cloud2: 0xf4f7fb, envGround: 0x7a8658 },
+    golden: { label: "Golden hour", elev: 19, azim: 250, zenith: 0x2a5cc0, horizon: 0xffc483, glow: 0xffa64a, glowAmt: 0.9, curve: 0.55, fog: 0xf0c99c, fogDensity: 0.000048,
+      sun: 0xffc47e, sunInt: 3.8, hemiSky: 0xc4cff0, hemiGround: 0xa08a62, hemiInt: 0.95, disc: 0xffd089, discSize: 3600, exposure: 1.1, cloud: 0xffe2c0, cloud2: 0xffcfa6, envGround: 0x8a7a50 },
+    sunset: { label: "Sunset", elev: 8, azim: 262, zenith: 0x2c3790, horizon: 0xff8a50, glow: 0xff5a30, glowAmt: 1.0, curve: 0.45, fog: 0xe39a86, fogDensity: 0.00005,
+      sun: 0xff9a58, sunInt: 3.4, hemiSky: 0xb0a4e0, hemiGround: 0x8a6458, hemiInt: 1.0, disc: 0xff9a5a, discSize: 4200, exposure: 1.15, cloud: 0xffa98f, cloud2: 0xf28fae, envGround: 0x7a5a4e },
+  };
+  SF.TIME_OF_DAY = TIME_OF_DAY;
+
   class World3D {
     constructor(canvas) {
       this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true, logarithmicDepthBuffer: true });
@@ -594,29 +624,33 @@
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      // Filmic tone mapping keeps the bright sky and sunlit paint from clipping to flat white
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.05;
 
       const scene = (this.scene = new THREE.Scene());
-      const sky = new THREE.Color(0x8fc3f5);
-      scene.background = sky;
-      scene.fog = new THREE.Fog(0xf4cdb4, 5000, 30000); // warm peach haze: distant ridges turn rose and violet
+      scene.background = new THREE.Color();
+      // Exponential-squared haze: crisp nearby, distance fades into the horizon colour (aerial perspective)
+      scene.fog = new THREE.FogExp2(0xc3d5e4, 0.000062);
 
       this.camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.5, 60000);
-      scene.add(new THREE.HemisphereLight(0xbfe0ff, 0x8a6a4a, 1.0));
-      const sun = (this.sun = new THREE.DirectionalLight(0xffe0b0, 2.2));
-      sun.position.set(450, 650, -600);
+      this.hemi = new THREE.HemisphereLight(0xcfe3f7, 0x56603c, 0.75);
+      scene.add(this.hemi);
+      const sun = (this.sun = new THREE.DirectionalLight(0xfff0d6, 2.6));
       sun.castShadow = true;
       sun.shadow.mapSize.set(2048, 2048);
       const sc = sun.shadow.camera;
       sc.left = sc.bottom = -60; sc.right = sc.top = 60; sc.near = 1; sc.far = 2500;
       sun.shadow.bias = -0.0006;
       scene.add(sun, sun.target);
+      this.sunDir = new THREE.Vector3(0.45, 0.65, -0.6).normalize();
       this.buildSky();
-
       buildTerrain(scene);
       this.papi = buildAirport(scene);
       buildTown(scene);
       buildTrees(scene);
-      buildClouds(scene);
+      this.clouds = buildClouds(scene);
+      this.setTimeOfDay(SF.timeOfDay || "day");
       this.rings = buildRings(scene);
       this.plane = buildTrainer();
       scene.add(this.plane);
@@ -628,16 +662,9 @@
     }
 
     buildSky() {
-      // gradient dome that follows the camera
-      const geo = new THREE.SphereGeometry(25000, 32, 16);
-      const cols = [], pos = geo.attributes.position;
-      const c0 = new THREE.Color(0xffc8a2), c1 = new THREE.Color(0x2a5fd6), tmp = new THREE.Color();
-      for (let i = 0; i < pos.count; i++) {
-        const t = clamp(pos.getY(i) / 25000, 0, 1);
-        tmp.copy(c0).lerp(c1, Math.pow(t, 0.55));
-        cols.push(tmp.r, tmp.g, tmp.b);
-      }
-      geo.setAttribute("color", new THREE.Float32BufferAttribute(cols, 3));
+      // gradient dome that follows the camera; setTimeOfDay() colours it
+      const geo = new THREE.SphereGeometry(25000, 48, 24);
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 3), 3));
       this.sky = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }));
       this.sky.renderOrder = -1;
       this.scene.add(this.sky);
@@ -645,6 +672,47 @@
       sunDisc.scale.set(3000, 3000, 1);
       this.sunDisc = sunDisc;
       this.scene.add(sunDisc);
+    }
+
+    setTimeOfDay(name) {
+      const P = TIME_OF_DAY[name] || TIME_OF_DAY.day;
+      this.timeOfDay = TIME_OF_DAY[name] ? name : "day";
+      const el = (P.elev * Math.PI) / 180, az = (P.azim * Math.PI) / 180;
+      // azimuth measured clockwise from north (-Z)
+      this.sunDir.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+      // sky dome: horizon to zenith, with a warm glow around the sun near the horizon
+      const geo = this.sky.geometry, pos = geo.attributes.position, col = geo.attributes.color;
+      const hor = new THREE.Color(P.horizon), zen = new THREE.Color(P.zenith), glow = new THREE.Color(P.glow), tmp = new THREE.Color(), v = new THREE.Vector3();
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).normalize();
+        const t = clamp(v.y, 0, 1);
+        tmp.copy(hor).lerp(zen, Math.pow(t, P.curve));
+        const near = Math.max(0, v.dot(this.sunDir));
+        const g = Math.pow(near, 6) * P.glowAmt * (1 - 0.6 * t) + Math.pow(near, 60) * 0.5;
+        tmp.lerp(glow, clamp(g, 0, 1));
+        if (v.y < 0) tmp.copy(hor).lerp(new THREE.Color(P.fog), clamp(-v.y * 4, 0, 1));
+        col.setXYZ(i, tmp.r, tmp.g, tmp.b);
+      }
+      col.needsUpdate = true;
+      this.scene.background.setHex(P.fog);
+      this.scene.fog.color.setHex(P.fog);
+      this.scene.fog.density = P.fogDensity;
+      this.hemi.color.setHex(P.hemiSky); this.hemi.groundColor.setHex(P.hemiGround); this.hemi.intensity = P.hemiInt;
+      this.sun.color.setHex(P.sun); this.sun.intensity = P.sunInt;
+      this.sunDisc.material.color.setHex(P.disc);
+      this.sunDisc.scale.setScalar(P.discSize);
+      this.renderer.toneMappingExposure = P.exposure;
+      if (this.clouds) this.clouds.children.forEach((c, i) => c.material.color.setHex(i % 3 ? P.cloud : P.cloud2));
+      // image-based lighting from this sky, so paint and glass pick up its colours
+      const pm = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.add(this.sky.clone());
+      const ground = new THREE.Mesh(new THREE.CircleGeometry(24000, 32), new THREE.MeshBasicMaterial({ color: P.envGround }));
+      ground.rotation.x = -Math.PI / 2; ground.position.y = -200;
+      envScene.add(ground);
+      if (this.scene.environment) this.scene.environment.dispose();
+      this.scene.environment = pm.fromScene(envScene, 0.02).texture;
+      pm.dispose();
     }
 
     resize(w, h) {
@@ -670,6 +738,8 @@
       this.propAngle += dt * (8 + 60 * state.throttle);
       ud.prop.rotation.z = this.propAngle;
       ud.prop.children[0].visible = state.throttle < 0.15;
+      this.strobeT = ((this.strobeT || 0) + dt) % 1.2;
+      ud.strobe.visible = this.strobeT < 0.06;
       plane.visible = this.cameraMode !== 1;
 
       // rings: next one orange, passed ones dim
@@ -693,9 +763,10 @@
 
       // sky dome, sun and the shadow camera follow the viewer
       this.sky.position.copy(eye);
-      this.sunDisc.position.set(eye.x + 9000, eye.y + 13000, eye.z - 12000);
+      const sd = this.sunDir;
+      this.sunDisc.position.set(eye.x + sd.x * 20000, eye.y + sd.y * 20000, eye.z + sd.z * 20000);
       this.sun.target.position.set(p[0], p[1], p[2]);
-      this.sun.position.set(p[0] + 450, p[1] + 650, p[2] - 600);
+      this.sun.position.set(p[0] + sd.x * 1000, p[1] + sd.y * 1000, p[2] + sd.z * 1000);
       this.renderer.render(this.scene, this.camera);
     }
 
