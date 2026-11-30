@@ -99,10 +99,10 @@
       SF.timeOfDay = SF.TIME_OF_DAY[tod] ? tod : "golden";
       this.world = new SF.World3D($("view"));
       this.updateTodButtons();
-      // aircraft: ?aircraft=airliner|trainer, else the last choice, else the Airliner
+      // aircraft: ?aircraft=bizjet|airliner|trainer, else the last choice, else the Business Jet
       let ac = params.get("aircraft");
       if (!ac) { try { ac = localStorage.getItem("sf.aircraft"); } catch (e) { ac = null; } }
-      this.setAircraft(SF.AIRCRAFT[ac] ? ac : "airliner", false);
+      this.setAircraft(SF.AIRCRAFT[ac] ? ac : "bizjet", false);
       this.hud = new SF.HUD($("hud"));
       this.appState = "menu"; // menu | flying
       this.paused = false;
