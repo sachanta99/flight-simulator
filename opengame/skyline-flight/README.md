@@ -12,7 +12,20 @@ A browser port of the Skyline 3D Flight Simulator, packaged as an [OpenGame](htt
 
 Add `?demo`, `?free` or `?approach` to the URL to skip the menu, `?aircraft=turboprop`, `trainer`, `bizjet` or `airliner` to pick the plane, `?tod=day`, `?tod=golden` or `?tod=sunset` to pick the sky, and `?fps` to show the frame rate.
 
-## What's in this first stage
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Main menu with the aircraft and sky choices](docs/menu.jpg) | ![Turboprop flying the ring circuit at golden hour](docs/turboprop-circuit.jpg) |
+| Main menu: pick a mode, an aircraft (K) and a sky (N) | Turboprop on the practice circuit, chase camera |
+| ![Trainer climbing out over the crop fields](docs/trainer-climb.jpg) | ![Business jet at sunset](docs/bizjet-sunset.jpg) |
+| Trainer climbing out of Skyline Field, midday | Business Jet at sunset, free-orbit camera |
+| ![Airliner turning final through the last ring](docs/airliner-final.jpg) | ![Cockpit view on the Final Approach Challenge](docs/cockpit-view.jpg) |
+| Airliner through the last ring, runway ahead | Cockpit view with the pitch ladder on final approach |
+| ![Landing scorecard](docs/scorecard.jpg) | |
+| Landing scorecard after the demo flight | |
+
+## What's in it
 
 - Four aircraft, picked on the menu or with K: a low-wing Turboprop (default), a high-wing Trainer, a twin-engine Business Jet and a four-engine Airliner. Each has its own 6-DOF tuning, practice circuit and camera distance, and a detailed model built in code (`src/aircraft.js` and `src/scene.js`).
 - Skyline Field (runway with markings, PAPI lights, taxiway, terminal, tower and hangars), Skyline town, the lake, hills, the mountain ring, about 9,000 trees and clouds.
