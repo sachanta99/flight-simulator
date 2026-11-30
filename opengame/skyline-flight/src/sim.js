@@ -148,10 +148,24 @@
     YAW_AUTHORITY: 1.3, YAW_DAMPING: 2.2, WEATHERCOCK_STABILITY: 1.6,
     TAKEOFF_PITCH_TRIM: 0.15, APPROACH_PITCH_TRIM: 0.10,
     APPROACH_INITIAL_SPEED_KTS: 110, APPROACH_INITIAL_THROTTLE: 0.35,
-    GEAR_DOWN_HEIGHT: 1.75, BELLY_HEIGHT: 0.95,
+    GEAR_DOWN_HEIGHT: 1.65, BELLY_HEIGHT: 0.85,
     RINGS: SF.AIRLINER.RINGS,
   };
-  SF.AIRCRAFT = { airliner: SF.AIRLINER, bizjet: SF.BIZJET, trainer: SF.TRAINER };
+  // The Turboprop: a sleek low-wing single with retractable gear. Speed factor 85 / 75 (~62 kt rotation,
+  // ~108 kt circuit, ~85 kt approach); clean airframe and a strong turbine-driven propeller.
+  SF.TURBOPROP = Object.assign({}, SF.TRAINER, {
+    name: "Turboprop",
+    AIRCRAFT_MASS: 2400, WING_AREA: 25.3, MAX_THRUST: 6800, PROP_POWER_W: 260000, THROTTLE_SLEW_RATE: 0.4,
+    FLAP_RATE_DEG_S: 5,
+    CD_0: 0.027, CD_GEAR: 0.024, INDUCED_DRAG_K: 0.05,
+    REF_AIRSPEED_MPS: 52,
+    PITCH_AUTHORITY: 1.7, PITCH_DAMPING: 3.1, AOA_PITCH_STABILITY: 5.0,
+    ROLL_AUTHORITY: 3.5, ROLL_DAMPING: 3.5, DIHEDRAL_STABILITY: 0.6,
+    YAW_AUTHORITY: 1.5, YAW_DAMPING: 2.4,
+    APPROACH_INITIAL_SPEED_KTS: 85, APPROACH_INITIAL_THROTTLE: 0.4,
+    GEAR_DOWN_HEIGHT: 1.65, BELLY_HEIGHT: 0.62,
+  });
+  SF.AIRCRAFT = { turboprop: SF.TURBOPROP, trainer: SF.TRAINER, bizjet: SF.BIZJET, airliner: SF.AIRLINER };
   /** Gear and belly heights (m of the aircraft origin above the ground) for an aircraft type. */
   SF.gearHeights = (ac) => [ac.GEAR_DOWN_HEIGHT || C.GEAR_DOWN_HEIGHT, ac.BELLY_HEIGHT || C.BELLY_HEIGHT];
 

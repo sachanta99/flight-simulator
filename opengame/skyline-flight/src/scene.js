@@ -971,7 +971,7 @@
       this.setTimeOfDay(SF.timeOfDay || "day");
       this.rings = buildRings(scene);
       // both aircraft are built up front; setAircraft() shows one
-      this.planes = { trainer: buildTrainer(), airliner: buildAirliner(), bizjet: buildBizJet() };
+      this.planes = { turboprop: SF.buildAircraftModel("turboprop"), trainer: SF.buildAircraftModel("trainer"), bizjet: SF.buildAircraftModel("jet"), airliner: buildAirliner() };
       for (const k of Object.keys(this.planes)) { this.planes[k].visible = false; scene.add(this.planes[k]); }
       this.plane = this.planes.trainer;
       this.aircraft = "trainer";
@@ -1064,15 +1064,26 @@
       plane.quaternion.set(q[1], q[2], q[3], q[0]);
       ud.gear.scale.y = Math.max(0.05, state.gearPos);
       ud.gear.visible = state.gearPos > 0.05;
-      ud.elevator.rotation.x = -state.elevator * 0.4;
-      ud.rudder.rotation.y = -state.rudder * 0.4;
-      ud.aileronL.rotation.x = state.aileron * 0.35;
-      ud.aileronR.rotation.x = -state.aileron * 0.35;
+      this.strobeT = ((this.strobeT || 0) + dt) % 1.2;
+      if (ud.hinged) {
+        // detailed models: every surface turns about its own hinge line with rotation.x
+        ud.elevator.rotation.x = -state.elevator * 0.4;
+        ud.rudder.rotation.x = state.rudder * 0.4;
+        ud.aileronL.rotation.x = -state.aileron * 0.35;
+        ud.aileronR.rotation.x = -state.aileron * 0.35;
+        this.flapAngle = ((state.flapPos != null ? state.flapPos : C.FLAP_ANGLES_DEG[state.flapsIdx] || 0) * Math.PI) / 180;
+        ud.flapL.rotation.x = -this.flapAngle; ud.flapR.rotation.x = this.flapAngle;
+        ud.beacon.visible = this.strobeT > 0.6 && this.strobeT < 0.75;
+      } else {
+        ud.elevator.rotation.x = -state.elevator * 0.4;
+        ud.rudder.rotation.y = -state.rudder * 0.4;
+        ud.aileronL.rotation.x = state.aileron * 0.35;
+        ud.aileronR.rotation.x = -state.aileron * 0.35;
+      }
       this.propAngle += dt * (8 + 60 * state.throttle);
       ud.prop.rotation.z = this.propAngle;
       ud.prop.children[0].visible = state.throttle < 0.15;
       if (ud.fans) for (const f of ud.fans) f.rotation.z = this.propAngle * 0.6; // turbofans
-      this.strobeT = ((this.strobeT || 0) + dt) % 1.2;
       ud.strobe.visible = this.strobeT < 0.06;
       plane.visible = this.cameraMode !== 1;
 
