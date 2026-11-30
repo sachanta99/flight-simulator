@@ -33,6 +33,7 @@
   // ---------------------------------------------------------------------------
   // Procedural textures
   // ---------------------------------------------------------------------------
+  const FIELD_TINTS = [[0.76, 0.84, 0.66], [0.70, 0.88, 0.58], [0.56, 0.72, 0.50], [1.0, 0.86, 0.50], [1.0, 0.95, 0.34], [0.86, 0.66, 0.50]];
   /** Field patchwork with hedgerows and fine speckle; tiles every GROUND_TILE metres. */
   function groundTexture() {
     return canvasTexture(1024, (g, n) => {
@@ -43,8 +44,11 @@
           const split = cs * (0.25 + 0.5 * r());
           const vertical = r() < 0.5;
           for (let k = 0; k < 2; k++) {
-            const v = Math.floor(185 + 70 * r());
-            g.fillStyle = `rgb(${v},${v},${v})`;
+            // crop colours (multiplied with the terrain colour): grass, lush, dark, wheat, canola, ploughed
+            const u = r();
+            const c = u < 0.3 ? FIELD_TINTS[0] : u < 0.5 ? FIELD_TINTS[1] : u < 0.62 ? FIELD_TINTS[2] : u < 0.8 ? FIELD_TINTS[3] : u < 0.88 ? FIELD_TINTS[4] : FIELD_TINTS[5];
+            const v = 0.9 + 0.1 * r();
+            g.fillStyle = `rgb(${Math.floor(c[0] * v * 255)},${Math.floor(c[1] * v * 255)},${Math.floor(c[2] * v * 255)})`;
             if (vertical) g.fillRect(i * cs + (k ? split : 0), j * cs, k ? cs - split : split, cs);
             else g.fillRect(i * cs, j * cs + (k ? split : 0), cs, k ? cs - split : split);
           }
@@ -160,7 +164,8 @@
           vec3 tA = texture2D(map, vMapUv).rgb;
           vec3 tB = texture2D(map, uvB).rgb;
           float far = smoothstep(2500.0, 12000.0, length(vViewPosition));
-          vec3 tex = mix(mix(tA, tB, 0.45), vec3(0.8), far * 0.7);
+          float lb = dot(tB, vec3(0.3, 0.5, 0.2)) / 0.75;
+          vec3 tex = mix(mix(tA, tA * lb, 0.5), vec3(0.78, 0.82, 0.66), far * 0.7);
           diffuseColor.rgb *= tex;
         #endif`);
     };
@@ -429,6 +434,7 @@
       }
     }
     scene.add(group);
+    return group;
   }
 
   function buildRings(scene) {
@@ -554,6 +560,17 @@
   // ---------------------------------------------------------------------------
   // Scene setup and per-frame update
   // ---------------------------------------------------------------------------
+  // Lighting presets: sun position (degrees), sky gradient, haze and light colours
+  const TIME_OF_DAY = {
+    day: { label: "Midday", elev: 52, azim: 145, zenith: 0x3f74ba, horizon: 0xc3d5e4, glow: 0xfff4dc, glowAmt: 0.25, curve: 0.45, fog: 0xc3d5e4, fogDensity: 0.000062,
+      sun: 0xfff0d6, sunInt: 2.6, hemiSky: 0xcfe3f7, hemiGround: 0x828a64, hemiInt: 0.75, disc: 0xfff1c8, discSize: 3000, exposure: 1.05, cloud: 0xffffff, cloud2: 0xf4f7fb, envGround: 0x7a8658 },
+    golden: { label: "Golden hour", elev: 19, azim: 250, zenith: 0x2a5cc0, horizon: 0xffc483, glow: 0xffa64a, glowAmt: 0.9, curve: 0.55, fog: 0xf0c99c, fogDensity: 0.000048,
+      sun: 0xffc47e, sunInt: 3.8, hemiSky: 0xc4cff0, hemiGround: 0xa08a62, hemiInt: 0.95, disc: 0xffd089, discSize: 3600, exposure: 1.1, cloud: 0xffe2c0, cloud2: 0xffcfa6, envGround: 0x8a7a50 },
+    sunset: { label: "Sunset", elev: 8, azim: 262, zenith: 0x2c3790, horizon: 0xff8a50, glow: 0xff5a30, glowAmt: 1.0, curve: 0.45, fog: 0xe39a86, fogDensity: 0.00005,
+      sun: 0xff9a58, sunInt: 3.4, hemiSky: 0xb0a4e0, hemiGround: 0x8a6458, hemiInt: 1.0, disc: 0xff9a5a, discSize: 4200, exposure: 1.15, cloud: 0xffa98f, cloud2: 0xf28fae, envGround: 0x7a5a4e },
+  };
+  SF.TIME_OF_DAY = TIME_OF_DAY;
+
   class World3D {
     constructor(canvas) {
       this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true, logarithmicDepthBuffer: true });
@@ -566,37 +583,28 @@
       this.renderer.toneMappingExposure = 1.05;
 
       const scene = (this.scene = new THREE.Scene());
-      this.hazeColor = new THREE.Color(0xc3d5e4);
-      scene.background = this.hazeColor.clone();
+      scene.background = new THREE.Color();
       // Exponential-squared haze: crisp nearby, distance fades into the horizon colour (aerial perspective)
-      scene.fog = new THREE.FogExp2(this.hazeColor.getHex(), 0.000062);
+      scene.fog = new THREE.FogExp2(0xc3d5e4, 0.000062);
 
       this.camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.5, 60000);
-      scene.add(new THREE.HemisphereLight(0xcfe3f7, 0x56603c, 0.75));
+      this.hemi = new THREE.HemisphereLight(0xcfe3f7, 0x56603c, 0.75);
+      scene.add(this.hemi);
       const sun = (this.sun = new THREE.DirectionalLight(0xfff0d6, 2.6));
-      sun.position.set(450, 650, -600);
       sun.castShadow = true;
       sun.shadow.mapSize.set(2048, 2048);
       const sc = sun.shadow.camera;
       sc.left = sc.bottom = -60; sc.right = sc.top = 60; sc.near = 1; sc.far = 2500;
       sun.shadow.bias = -0.0006;
       scene.add(sun, sun.target);
+      this.sunDir = new THREE.Vector3(0.45, 0.65, -0.6).normalize();
       this.buildSky();
-      // Image-based lighting from the sky dome, so painted metal and glass pick up sky reflections
-      const pm = new THREE.PMREMGenerator(this.renderer);
-      const envScene = new THREE.Scene();
-      envScene.add(this.sky.clone());
-      const ground = new THREE.Mesh(new THREE.CircleGeometry(24000, 32), new THREE.MeshBasicMaterial({ color: 0x4f5c3a }));
-      ground.rotation.x = -Math.PI / 2; ground.position.y = -200;
-      envScene.add(ground);
-      scene.environment = pm.fromScene(envScene, 0.02).texture;
-      pm.dispose();
-
       buildTerrain(scene);
       this.papi = buildAirport(scene);
       buildTown(scene);
       buildTrees(scene);
-      buildClouds(scene);
+      this.clouds = buildClouds(scene);
+      this.setTimeOfDay(SF.timeOfDay || "day");
       this.rings = buildRings(scene);
       this.plane = buildTrainer();
       scene.add(this.plane);
@@ -608,16 +616,9 @@
     }
 
     buildSky() {
-      // gradient dome that follows the camera
-      const geo = new THREE.SphereGeometry(25000, 32, 16);
-      const cols = [], pos = geo.attributes.position;
-      const c0 = new THREE.Color(0xc3d5e4), c1 = new THREE.Color(0x3f74ba), tmp = new THREE.Color();
-      for (let i = 0; i < pos.count; i++) {
-        const t = clamp(pos.getY(i) / 25000, 0, 1);
-        tmp.copy(c0).lerp(c1, Math.pow(t, 0.45));
-        cols.push(tmp.r, tmp.g, tmp.b);
-      }
-      geo.setAttribute("color", new THREE.Float32BufferAttribute(cols, 3));
+      // gradient dome that follows the camera; setTimeOfDay() colours it
+      const geo = new THREE.SphereGeometry(25000, 48, 24);
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 3), 3));
       this.sky = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }));
       this.sky.renderOrder = -1;
       this.scene.add(this.sky);
@@ -625,6 +626,47 @@
       sunDisc.scale.set(3000, 3000, 1);
       this.sunDisc = sunDisc;
       this.scene.add(sunDisc);
+    }
+
+    setTimeOfDay(name) {
+      const P = TIME_OF_DAY[name] || TIME_OF_DAY.day;
+      this.timeOfDay = TIME_OF_DAY[name] ? name : "day";
+      const el = (P.elev * Math.PI) / 180, az = (P.azim * Math.PI) / 180;
+      // azimuth measured clockwise from north (-Z)
+      this.sunDir.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+      // sky dome: horizon to zenith, with a warm glow around the sun near the horizon
+      const geo = this.sky.geometry, pos = geo.attributes.position, col = geo.attributes.color;
+      const hor = new THREE.Color(P.horizon), zen = new THREE.Color(P.zenith), glow = new THREE.Color(P.glow), tmp = new THREE.Color(), v = new THREE.Vector3();
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).normalize();
+        const t = clamp(v.y, 0, 1);
+        tmp.copy(hor).lerp(zen, Math.pow(t, P.curve));
+        const near = Math.max(0, v.dot(this.sunDir));
+        const g = Math.pow(near, 6) * P.glowAmt * (1 - 0.6 * t) + Math.pow(near, 60) * 0.5;
+        tmp.lerp(glow, clamp(g, 0, 1));
+        if (v.y < 0) tmp.copy(hor).lerp(new THREE.Color(P.fog), clamp(-v.y * 4, 0, 1));
+        col.setXYZ(i, tmp.r, tmp.g, tmp.b);
+      }
+      col.needsUpdate = true;
+      this.scene.background.setHex(P.fog);
+      this.scene.fog.color.setHex(P.fog);
+      this.scene.fog.density = P.fogDensity;
+      this.hemi.color.setHex(P.hemiSky); this.hemi.groundColor.setHex(P.hemiGround); this.hemi.intensity = P.hemiInt;
+      this.sun.color.setHex(P.sun); this.sun.intensity = P.sunInt;
+      this.sunDisc.material.color.setHex(P.disc);
+      this.sunDisc.scale.setScalar(P.discSize);
+      this.renderer.toneMappingExposure = P.exposure;
+      if (this.clouds) this.clouds.children.forEach((c, i) => c.material.color.setHex(i % 3 ? P.cloud : P.cloud2));
+      // image-based lighting from this sky, so paint and glass pick up its colours
+      const pm = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.add(this.sky.clone());
+      const ground = new THREE.Mesh(new THREE.CircleGeometry(24000, 32), new THREE.MeshBasicMaterial({ color: P.envGround }));
+      ground.rotation.x = -Math.PI / 2; ground.position.y = -200;
+      envScene.add(ground);
+      if (this.scene.environment) this.scene.environment.dispose();
+      this.scene.environment = pm.fromScene(envScene, 0.02).texture;
+      pm.dispose();
     }
 
     resize(w, h) {
@@ -675,9 +717,10 @@
 
       // sky dome, sun and the shadow camera follow the viewer
       this.sky.position.copy(eye);
-      this.sunDisc.position.set(eye.x + 9000, eye.y + 13000, eye.z - 12000);
+      const sd = this.sunDir;
+      this.sunDisc.position.set(eye.x + sd.x * 20000, eye.y + sd.y * 20000, eye.z + sd.z * 20000);
       this.sun.target.position.set(p[0], p[1], p[2]);
-      this.sun.position.set(p[0] + 450, p[1] + 650, p[2] - 600);
+      this.sun.position.set(p[0] + sd.x * 1000, p[1] + sd.y * 1000, p[2] + sd.z * 1000);
       this.renderer.render(this.scene, this.camera);
     }
 
