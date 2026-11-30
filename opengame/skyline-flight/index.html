@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skyline Flight</title>
+<style>
+  :root { --green: #32ff73; --dim: #1ea54b; --panel: rgba(6, 16, 14, 0.82); --amber: #ffc32d; --cyan: #78dcff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1a2a url('./cover.webp') center / cover no-repeat; font-family: "Consolas", "DejaVu Sans Mono", ui-monospace, monospace; color: #dff; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  #hud { pointer-events: auto; }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #0b1a2a; color: var(--green); font-size: 20px; z-index: 10; }
+  .overlay { position: fixed; inset: 0; display: none; place-items: center; z-index: 5; background: rgba(4, 10, 16, 0.35); }
+  .overlay.show { display: grid; }
+  .card { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; background: var(--panel); border: 2px solid var(--green); border-radius: 6px; padding: 24px 28px; box-shadow: 0 10px 40px rgba(0,0,0,0.5); }
+  h1 { margin: 0 0 4px; color: var(--green); text-align: center; letter-spacing: 2px; font-size: clamp(22px, 4vw, 32px); }
+  #menu h1 { font-family: "Trebuchet MS", "Segoe UI", sans-serif; font-style: italic; font-weight: 900; font-size: clamp(32px, 6vw, 50px); letter-spacing: 1px; background: linear-gradient(90deg, #ffd36e, #ff7a59 35%, #ff4f9a 65%, #7ad8ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .sub { text-align: center; color: var(--dim); font-size: 13px; margin-bottom: 18px; letter-spacing: 1px; }
+  button { width: 100%; display: block; margin: 8px 0 2px; padding: 12px; font: 700 17px inherit; font-family: inherit; color: var(--green); background: rgba(10, 30, 22, 0.7); border: 1.5px solid var(--dim); border-radius: 4px; cursor: pointer; letter-spacing: 1px; }
+  button:hover, button:focus-visible { border-color: var(--green); background: rgba(30, 80, 50, 0.6); outline: none; }
+  button.amber { color: var(--amber); } button.cyan { color: var(--cyan); }
+  button.sky { color: #ffb27a; border-color: #8a5a3a; font-size: 14px; padding: 8px; margin-top: 14px; }
+  .hint { color: #b9c9c4; font-size: 12px; text-align: center; margin-bottom: 6px; }
+  .keys { margin-top: 16px; border: 1px solid var(--dim); border-radius: 4px; padding: 10px 12px; font-size: 12.5px; color: #cfe; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 3px 14px; }
+  .keys b { color: var(--green); font-weight: 600; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  #sc-rows div { display: flex; justify-content: space-between; gap: 16px; padding: 7px 0; border-bottom: 1px solid rgba(50,255,115,0.15); font-size: 15px; }
+  #sc-rows b { color: #fff; text-align: right; }
+  .grade { width: 110px; height: 90px; margin: 10px auto 16px; display: grid; place-items: center; border: 2px solid var(--green); font-size: 54px; font-weight: 800; color: var(--green); }
+  .grade.gS { color: #ffe066; border-color: #ffe066; } .grade.gCrash { color: #ff5a5a; border-color: #ff5a5a; font-size: 34px; }
+  #sc-time { text-align: center; color: var(--dim); margin-top: 10px; font-size: 13px; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<canvas id="hud"></canvas>
+<div id="loading">Building Skyline Field…</div>
+
+<div class="overlay" id="menu">
+  <div class="card">
+    <h1>SKYLINE FLIGHT</h1>
+    <div class="sub">6-DOF FLIGHT MODEL · PROCEDURAL WORLD · VECTOR HUD</div>
+    <button data-action="free">1. FREE FLIGHT</button>
+    <div class="hint">Take off from Runway 36 at Skyline Field · 8-ring practice circuit · wind 350° / 5 kt</div>
+    <button class="amber" data-action="approach">2. FINAL APPROACH CHALLENGE</button>
+    <div class="hint">3 NM out at 1,500 ft · 14 kt crosswind · land on the 3° PAPI glideslope</div>
+    <button class="cyan" data-action="demo">3. DEMO FLIGHT (AUTOPILOT)</button>
+    <div class="hint">Watch a takeoff, the full circuit and a landing · Space for 2x speed</div>
+    <button class="cyan" data-action="aircraft">Aircraft: Business Jet (K)</button>
+    <button class="sky" data-action="tod">Sky: Golden hour (N)</button>
+    <div class="keys">
+      <div><b>W/S, ↓/↑</b> pitch</div><div><b>A/D, ←/→</b> roll</div>
+      <div><b>Q/E</b> rudder</div><div><b>Shift/Ctrl</b> throttle</div>
+      <div><b>[ / ]</b> trim · <b>T</b> auto-trim</div><div><b>G</b> gear · <b>F</b> flaps</div>
+      <div><b>B</b> brakes / airbrake</div><div><b>C</b> camera (drag to orbit)</div>
+      <div><b>R</b> restart · <b>Esc</b> pause</div><div><b>N</b> sky · <b>F3</b> frame rate</div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="pause">
+  <div class="card">
+    <h1>PAUSED</h1>
+    <div class="sub">Fly through the orange ring next</div>
+    <button data-action="resume">RESUME (ESC)</button>
+    <button data-action="restart">RESTART (R)</button>
+    <div class="row2"><button data-action="wind">Wind: change</button><button data-action="mute">Sound: on</button></div>
+    <button class="sky" data-action="tod">Sky: Golden hour (N)</button>
+    <button class="amber" data-action="menu">MAIN MENU (M)</button>
+  </div>
+</div>
+
+<div class="overlay" id="scorecard">
+  <div class="card">
+    <h1>LANDING SCORECARD</h1>
+    <div class="grade" id="sc-grade">A</div>
+    <div id="sc-rows"></div>
+    <div id="sc-time"></div>
+    <div class="row2"><button data-action="restart">FLY AGAIN (R)</button><button class="amber" data-action="menu">MAIN MENU (M)</button></div>
+  </div>
+</div>
+
+<script src="./vendor/three.min.js"></script>
+<script src="./src/sim.js"></script>
+<script src="./src/autopilot.js"></script>
+<script src="./src/aircraft.js"></script>
+<script src="./src/scene.js"></script>
+<script src="./src/hud.js"></script>
+<script src="./src/main.js"></script>
+</body>
+</html>
