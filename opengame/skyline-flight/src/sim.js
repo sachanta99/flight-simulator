@@ -103,6 +103,40 @@
     APPROACH_INITIAL_SPEED_KTS: 75, APPROACH_INITIAL_THROTTLE: 0.5,
   };
 
+  // The Airliner: a four-engine widebody, scaled so the demo autopilot's speed schedule (which multiplies the
+  // Trainer's speeds by APPROACH_INITIAL_SPEED_KTS / 75) gives ~95 kt rotation, ~150 kt circuit, ~100 kt touchdown.
+  // Wing loading is the Trainer's times that factor squared, so the same aerodynamic coefficients carry over.
+  SF.AIRLINER = {
+    name: "Airliner",
+    AIRCRAFT_MASS: 80000, WING_AREA: 420, MAX_THRUST: 190000, PROP_POWER_W: 1e12, THROTTLE_SLEW_RATE: 0.22, // turbofans: near-constant thrust, slow spool
+    FLAP_RATE_DEG_S: 2.5, COORD_SLIP_GAIN: 5.5,
+    CL_0: 0.28, CL_ALPHA: 4.6, STALL_AOA_DEG: 16, POST_STALL_AOA_DEG: 28, POST_STALL_CL: 0.42,
+    FLAP_CL_PER_DEG: 0.015, FLAP_CD_PER_DEG: 0.0016,
+    CD_0: 0.024, CD_GEAR: 0.018, CD_AIRBRAKE: 0.05, INDUCED_DRAG_K: 0.045, STALL_DRAG_COEFF: 0.78, CY_BETA: 0.5,
+    REF_AIRSPEED_MPS: 72,
+    PITCH_AUTHORITY: 1.15, PITCH_DAMPING: 2.6, AOA_PITCH_STABILITY: 3.25, STALL_NOSE_DROP_GAIN: 1.4,
+    ROLL_AUTHORITY: 1.9, ROLL_DAMPING: 2.6, DIHEDRAL_STABILITY: 0.5,
+    YAW_AUTHORITY: 1.0, YAW_DAMPING: 1.9, WEATHERCOCK_STABILITY: 1.4,
+    TAKEOFF_PITCH_TRIM: 0.15, APPROACH_PITCH_TRIM: 0.10,
+    APPROACH_INITIAL_SPEED_KTS: 120, APPROACH_INITIAL_THROTTLE: 0.35,
+    GEAR_DOWN_HEIGHT: 4.6, BELLY_HEIGHT: 2.3, CHASE_SCALE: 4.0,
+    // A wide traffic pattern for a jet (turn radius ~1.3 km at 150 kt, 30° bank): upwind, crosswind, a long
+    // downwind east of the field, base, and two rings on the 3° glideslope. Bigger rings (140 m radius).
+    RINGS: [
+      [0, 350, -5500, 0, 140],
+      [2200, 420, -6500, 90, 140],
+      [3330, 520, -4500, 180, 140],
+      [3200, 540, 0, 180, 140],
+      [3200, 480, 3500, 180, 140],
+      [1700, 380, 4950, 270, 140],
+      [0, 200, 3300, 0, 140],
+      [0, 120, 2000, 0, 140],
+    ],
+  };
+  SF.AIRCRAFT = { trainer: SF.TRAINER, airliner: SF.AIRLINER };
+  /** Gear and belly heights (m of the aircraft origin above the ground) for an aircraft type. */
+  SF.gearHeights = (ac) => [ac.GEAR_DOWN_HEIGHT || C.GEAR_DOWN_HEIGHT, ac.BELLY_HEIGHT || C.BELLY_HEIGHT];
+
   // ---------------------------------------------------------------------------
   // Small math helpers (vectors are [x, y, z], quaternions [w, x, y, z])
   // ---------------------------------------------------------------------------
@@ -269,6 +303,13 @@
       this.resetFreeFlight();
     }
 
+    /** Switch aircraft type ("trainer" or "airliner", or a type object) and restart the current mode. */
+    setAircraft(type) {
+      this.ac = typeof type === "string" ? SF.AIRCRAFT[type] || SF.TRAINER : type;
+      this.rings = this.ac.RINGS || C.WAYPOINT_RINGS;
+      this.resetCurrentMode();
+    }
+
     /** Actual flap deflection: flaps travel towards the selected setting rather than snapping. */
     get flapsDeg() { const s = this.state; return s.flapPos != null ? s.flapPos : C.FLAP_ANGLES_DEG[s.flapsIdx]; }
 
@@ -276,7 +317,7 @@
       this.mode = "free_flight";
       if (applyDefaultWind) { this.windSpeedKts = C.DEFAULT_WIND_SPEED_KTS; this.windDirDeg = C.DEFAULT_WIND_DIR_DEG; }
       const s = newState();
-      s.pos = [W.airport.x, C.GEAR_DOWN_HEIGHT, W.airport.z - 80];
+      s.pos = [W.airport.x, SF.gearHeights(this.ac)[0], W.airport.z - 80];
       s.quat = quatFromEuler(0, 0, 0);
       s.pitchTrim = this.ac.TAKEOFF_PITCH_TRIM;
       this.state = s;
@@ -409,7 +450,8 @@
       let F = add(add(add(thrust, lift), add(drag, side)), [0, -ac.AIRCRAFT_MASS * C.GRAVITY, 0]);
 
       // 6. Ground contact
-      const effH = C.BELLY_HEIGHT + s.gearPos * (C.GEAR_DOWN_HEIGHT - C.BELLY_HEIGHT);
+      const [gearH, bellyH] = SF.gearHeights(ac);
+      const effH = bellyH + s.gearPos * (gearH - bellyH);
       const groundY = W.terrainHeight(s.pos[0], s.pos[2]);
       const clearance = s.pos[1] - (groundY + effH);
       const prevOnGround = s.onGround;
@@ -433,7 +475,9 @@
           if (s.crashed) { s.scorecard = this.evaluateLanding(); s.vel = [0, 0, 0]; s.angVel = [0, 0, 0]; this.updateTelemetry([0, 0, 0]); return; }
         }
         const comp = Math.min(pen, C.SUSPENSION_MAX_COMP);
-        const normal = Math.max(0, C.SUSPENSION_SPRING * comp - C.SUSPENSION_DAMPER * s.vel[1]);
+        // spring and damper scale with weight so every aircraft sits on its gear the same way
+        const massScale = ac.AIRCRAFT_MASS / SF.TRAINER.AIRCRAFT_MASS;
+        const normal = Math.max(0, massScale * (C.SUSPENSION_SPRING * comp - C.SUSPENSION_DAMPER * s.vel[1]));
         F[1] += normal;
         let fx = [fwd[0], 0, fwd[2]]; const fn = norm(fx);
         fx = fn > 1e-6 ? scale(fx, 1 / fn) : [0, 0, -1];
@@ -527,7 +571,8 @@
       s.iasKts = tas * Math.sqrt(rho / C.AIR_DENSITY_SEA_LEVEL) * C.MPS_TO_KNOTS;
       s.groundSpeedKts = Math.hypot(s.vel[0], s.vel[2]) * C.MPS_TO_KNOTS;
       s.altitudeFt = s.pos[1] * C.METERS_TO_FEET;
-      s.aglFt = Math.max(0, (s.pos[1] - W.terrainHeight(s.pos[0], s.pos[2])) * C.METERS_TO_FEET);
+      // AGL is measured as for the Trainer (origin 1.65 m above the wheels), so it reads the same for every type
+      s.aglFt = Math.max(0, (s.pos[1] - W.terrainHeight(s.pos[0], s.pos[2]) - (SF.gearHeights(this.ac)[0] - C.GEAR_DOWN_HEIGHT)) * C.METERS_TO_FEET);
       s.vsFpm = s.vel[1] * C.MPS_TO_FPM;
       [s.pitchDeg, s.rollDeg, s.headingDeg] = extractAttitude(ax);
       const vb = toBody(ax, vAir), uFwd = -vb[2];

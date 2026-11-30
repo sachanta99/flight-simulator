@@ -22,7 +22,7 @@
       this.circuitTimer = 0;
       this.vsIntegral = 0;
       this.established = false;
-      this.vsCmd = null; this.pitchCmd = null; this.thrCmd = null; this.bankCmd = null; this.rollPitch = null;
+      this.vsCmd = null; this.pitchCmd = null; this.thrCmd = null; this.bankCmd = null; this.rollPitch = null; this.flarePitch = null;
       this.status = { phase: "TAKEOFF ROLL", detail: "Full power on Runway 36", waypointTarget: 0 };
     }
 
@@ -83,18 +83,19 @@
           targetKts = 75 * k;
           if (s.flapsIdx !== 1) s.flapsIdx = 1;
           if (!s.gearDown) physics.toggleGear();
-        } else targetKts = 95 * k;
+        } else { targetKts = 95 * k; if (s.flapsIdx !== 0 && s.aglFt > 300) s.flapsIdx = 0; }
         const axX = Math.sin(rad(wh)), axZ = -Math.cos(rad(wh));
         const relX = s.pos[0] - wx, relZ = s.pos[2] - wz;
         const along = relX * axX + relZ * axZ, crossD = relX * axZ - relZ * axX, distXZ = Math.hypot(relX, relZ);
         const direct = mod(deg(Math.atan2(wx - s.pos[0], -(wz - s.pos[2]))), 360);
         let targetHdg;
-        if (distXZ < 700 || Math.abs(crossD) > 1.6 * Math.abs(along) || along > 0) targetHdg = direct;
-        else targetHdg = mod(wh - clamp(-crossD * 0.12, -50, 50), 360);
+        // turn radius grows with speed squared, so the capture distances scale with k² (1 for the Trainer)
+        if (distXZ < 700 * k * k || Math.abs(crossD) > 1.6 * Math.abs(along) || along > 0) targetHdg = direct;
+        else targetHdg = mod(wh - clamp((-crossD * 0.12) / (k * k), -50, 50), 360);
         const altErrFt = (wy - s.pos[1]) * C.METERS_TO_FEET;
         const gs = Math.max(20, s.groundSpeedKts * C.KNOTS_TO_MPS);
         const tGo = Math.max(10, distXZ / gs);
-        const desiredVs = clamp((altErrFt * 60) / tGo + altErrFt * 1.5, -700, 700);
+        const desiredVs = clamp((altErrFt * 60) / tGo + altErrFt * 1.5, -700 * k, 700 * k); // jets climb and descend faster
         return {
           pitch: this.vsHold(s, desiredVs, -10, 15),
           roll: this.bankForHeading(s, this.crabCorrected(s, targetHdg), 30),
@@ -124,7 +125,7 @@
         const vxDes = clamp(-x * 0.12, -4, 4);
         const desiredHdg = clamp(hdgOff + clamp((vxDes - s.vel[0]) * 2.5, -12, 12), -30, 30);
         const gs = Math.max(20, s.groundSpeedKts * C.KNOTS_TO_MPS);
-        const gsAlt = Math.max(0, distToAim) * Math.tan(rad(C.PAPI_GLIDESLOPE_DEG)) + C.GEAR_DOWN_HEIGHT;
+        const gsAlt = Math.max(0, distToAim) * Math.tan(rad(C.PAPI_GLIDESLOPE_DEG)) + SF.gearHeights(physics.ac)[0];
         const altErrFt = (gsAlt - s.pos[1]) * C.METERS_TO_FEET;
         const nominalVs = -gs * Math.tan(rad(C.PAPI_GLIDESLOPE_DEG)) * C.MPS_TO_FPM;
         const desiredVs = clamp(nominalVs + altErrFt * 3, -1000, 150);
@@ -140,7 +141,11 @@
         const targetVs = clamp(-80 - agl * 9, -450, -80);
         // raise the nose progressively so the mains touch first, nose high, as the speed bleeds off
         const minPitch = 1.5 + 4.5 * clamp(1 - agl / FLARE_AGL_FT, 0, 1);
-        const flarePitch = clamp(s.pitchDeg + (targetVs - s.vsFpm) * 0.02, minPitch, 9);
+        const flareWant = clamp(s.pitchDeg + (targetVs - s.vsFpm) * 0.02, minPitch, 9);
+        // ease the nose up at a few degrees per second so the flare is a smooth rotation, not a jerk
+        if (this.flarePitch == null) this.flarePitch = s.pitchDeg;
+        this.flarePitch += clamp(flareWant - this.flarePitch, -PITCH_SLEW_DEG_S * 1.5 * C.PHYSICS_DT, PITCH_SLEW_DEG_S * 1.5 * C.PHYSICS_DT);
+        const flarePitch = this.flarePitch;
         const x = s.pos[0] - ap.x;
         const hdgOff = wrap180(s.headingDeg);
         const vxDes = clamp(-x * 0.12, -3, 3);
@@ -202,8 +207,9 @@
   SF.Autopilot = Autopilot;
 
   /** Fly the whole demo without rendering. Returns {time, scorecard, rings}. Used by tests. */
-  SF.runHeadlessDemo = function (maxSeconds = 900, mode = "free") {
+  SF.runHeadlessDemo = function (maxSeconds = 900, mode = "free", aircraft = "trainer") {
     const phys = new SF.FlightPhysics();
+    phys.setAircraft(aircraft);
     const ap = new Autopilot();
     if (mode === "approach") { phys.resetFinalApproach(); ap.reset("FINAL_APPROACH"); }
     let t = 0;

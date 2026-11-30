@@ -99,6 +99,10 @@
       SF.timeOfDay = SF.TIME_OF_DAY[tod] ? tod : "golden";
       this.world = new SF.World3D($("view"));
       this.updateTodButtons();
+      // aircraft: ?aircraft=airliner|trainer, else the last choice, else the Airliner
+      let ac = params.get("aircraft");
+      if (!ac) { try { ac = localStorage.getItem("sf.aircraft"); } catch (e) { ac = null; } }
+      this.setAircraft(SF.AIRCRAFT[ac] ? ac : "airliner", false);
       this.hud = new SF.HUD($("hud"));
       this.appState = "menu"; // menu | flying
       this.paused = false;
@@ -167,6 +171,7 @@
           if (e.code === "Digit2") this.begin("approach");
           if (e.code === "Digit3") this.begin("demo");
           if (e.code === "KeyN") this.cycleTimeOfDay();
+          if (e.code === "KeyK") this.cycleAircraft();
           return;
         }
         const ph = this.physics;
@@ -207,6 +212,22 @@
       this.updateTodButtons();
     }
 
+    /** Switch between the Trainer and the Airliner (physics, model, waypoint circuit and menu label). */
+    setAircraft(name, remember = true) {
+      this.aircraft = name;
+      this.physics.setAircraft(name);
+      this.world.setAircraft(name, this.physics.rings);
+      this.syncPrev();
+      if (remember) { try { localStorage.setItem("sf.aircraft", name); } catch (e) { /* storage unavailable */ } }
+      const label = SF.AIRCRAFT[name].name;
+      document.querySelectorAll('[data-action="aircraft"]').forEach((b) => (b.textContent = `Aircraft: ${label} (K)`));
+    }
+
+    cycleAircraft() {
+      const names = Object.keys(SF.AIRCRAFT);
+      this.setAircraft(names[(names.indexOf(this.aircraft) + 1) % names.length]);
+    }
+
     updateTodButtons() {
       const label = SF.TIME_OF_DAY[this.world.timeOfDay].label;
       document.querySelectorAll('[data-action="tod"]').forEach((b) => (b.textContent = `Sky: ${label} (N)`));
@@ -221,6 +242,7 @@
         if (a === "menu") this.toMenu();
         if (a === "wind") { const ph = this.physics; ph.windSpeedKts = (ph.windSpeedKts + 5) % 30; b.textContent = `Wind: ${ph.windSpeedKts} kt`; }
         if (a === "tod") this.cycleTimeOfDay();
+        if (a === "aircraft") this.cycleAircraft();
         if (a === "mute") { audio.muted = !audio.muted; b.textContent = audio.muted ? "Sound: off" : "Sound: on"; }
       }));
     }
@@ -280,7 +302,7 @@
       if (this.appState === "flying") {
         this.hud.draw({
           state: rs, windSpeed: this.physics.windSpeedKts, windDir: this.physics.windDirDeg,
-          camName: CAMERA_NAMES[this.world.cameraMode], cockpit: this.world.cameraMode === 1, demo: this.demo ? this.autopilot.status : null, speedMult: this.autopilot.speedMult,
+          camName: CAMERA_NAMES[this.world.cameraMode], aircraftName: this.physics.ac.name, cockpit: this.world.cameraMode === 1, demo: this.demo ? this.autopilot.status : null, speedMult: this.autopilot.speedMult,
           flightTime: this.flightTime, rings: this.physics.rings, nextRing: next, passed: passed.size, fps: this.showFps ? this.fps : null,
         });
       } else {

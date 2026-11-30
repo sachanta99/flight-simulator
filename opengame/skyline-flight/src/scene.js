@@ -482,9 +482,9 @@
     return group;
   }
 
-  function buildRings(scene) {
-    const rings = C.WAYPOINT_RINGS.map(([x, y, z, h, rr]) => {
-      const m = new THREE.Mesh(new THREE.TorusGeometry(rr, 1.6, 10, 48), new THREE.MeshBasicMaterial({ color: 0xff5fd2, transparent: true, opacity: 0.85 }));
+  function buildRings(scene, list = C.WAYPOINT_RINGS) {
+    const rings = list.map(([x, y, z, h, rr]) => {
+      const m = new THREE.Mesh(new THREE.TorusGeometry(rr, Math.max(1.6, rr / 30), 10, 64), new THREE.MeshBasicMaterial({ color: 0xff5fd2, transparent: true, opacity: 0.85 }));
       m.position.set(x, y, z);
       m.rotation.y = -rad(h);
       scene.add(m);
@@ -604,6 +604,197 @@
   }
 
   // ---------------------------------------------------------------------------
+  // The Airliner: a four-engine widebody (length ~51 m, span ~52 m) in an original white, teal and orange
+  // livery, built entirely in code: lathe fuselage with an upswept tail, swept and tapered airfoil wings
+  // with dihedral and winglets, four turbofans with spinning fans, window rows, doors, bogie gear and lights.
+  // ---------------------------------------------------------------------------
+  /** Swap the 2nd and 3rd vertex of every triangle (non-indexed geometry) after a mirror, so faces stay outward. */
+  function flipWinding(geo) {
+    for (const name of Object.keys(geo.attributes)) {
+      const a = geo.attributes[name], n = a.itemSize;
+      for (let t = 0; t < a.count; t += 3) for (let c = 0; c < n; c++) {
+        const i1 = (t + 1) * n + c, i2 = (t + 2) * n + c, v = a.array[i1];
+        a.array[i1] = a.array[i2]; a.array[i2] = v;
+      }
+    }
+    return geo;
+  }
+
+  /** One side of a swept, tapered lifting surface with an airfoil section.
+   * Root at x = 0, leading-edge root at z = 0, span along +x (side = 1) or -x (side = -1), chord aft (+z). */
+  function sweptSurface({ span, root, tip, sweepDeg, dihedralDeg = 0, thick = 0.12, side = 1 }) {
+    const af = new THREE.Shape();
+    af.moveTo(0, 0);
+    af.bezierCurveTo(0.02, thick * 0.9, 0.3, thick * 1.05, 1, 0.005);
+    af.bezierCurveTo(0.45, -thick * 0.45, 0.05, -thick * 0.4, 0, 0);
+    const geo = new THREE.ExtrudeGeometry(af, { depth: 1, steps: 6, bevelEnabled: false, curveSegments: 10 });
+    const pos = geo.attributes.position, ts = Math.tan(rad(sweepDeg)), td = Math.tan(rad(dihedralDeg));
+    for (let i = 0; i < pos.count; i++) {
+      const u = pos.getX(i), v = pos.getY(i), w = pos.getZ(i);
+      const c = root + (tip - root) * w, s = w * span;
+      pos.setXYZ(i, side * s, v * c + s * td, u * c + s * ts);
+    }
+    if (side > 0) flipWinding(geo); // the extrude-to-span remap mirrors the shape for +x
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  function buildAirliner() {
+    const g = new THREE.Group();
+    const paint = (color, rough = 0.32, metal = 0.12) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
+    const white = paint(0xf6f7f9), teal = paint(0x0fa3a6), orange = paint(0xff6a14), grey = paint(0xb9c0c8, 0.45, 0.6);
+    const metalDark = paint(0x2a2e34, 0.5, 0.7), tyre = paint(0x121314, 0.9, 0), wingGrey = paint(0xd9dde2, 0.4, 0.2);
+    const glass = new THREE.MeshStandardMaterial({ color: 0x0c1824, roughness: 0.08, metalness: 0.9, envMapIntensity: 1.4 });
+    const add = (geo, mat, x = 0, y = 0, z = 0, parent = g) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true;
+      parent.add(m); return m;
+    };
+
+    // Fuselage profile [radius, station]; nose at -Z. The tail cone is then swept upwards and the nose
+    // dropped slightly, applied to every fuselage-hugging part through the same deform().
+    const prof = [[0, -25.6], [0.75, -25.3], [1.45, -24.7], [2.05, -23.8], [2.5, -22.6], [2.82, -21.0], [2.98, -19.2], [3.02, -17], [3.02, 13],
+      [2.92, 15.5], [2.6, 18], [2.1, 20.5], [1.5, 22.6], [0.9, 24.3], [0.35, 25.5], [0.05, 25.9]];
+    const deform = (geo) => {
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const z = p.getZ(i);
+        let dy = 0;
+        if (z > 11) dy += Math.pow(z - 11, 1.6) * 0.022 * (1 - p.getY(i) / 6); // upswept tail, more on the underside
+        if (z < -19) dy -= (-19 - z) * 0.07;
+        p.setY(i, p.getY(i) + dy);
+      }
+      geo.computeVertexNormals();
+      return geo;
+    };
+    const lathe = (pts, phiStart = 0, phiLen = Math.PI * 2, scaleR = 1) => {
+      const geo = new THREE.LatheGeometry(pts.map(([r, z]) => new THREE.Vector2(r * scaleR, z)), 48, phiStart, phiLen);
+      geo.rotateX(Math.PI / 2);
+      return deform(geo);
+    };
+    add(lathe(prof), white);
+    // teal belly, orange cheatline below the windows on each side, dark cockpit glazing
+    add(lathe(prof.slice(1, -1), Math.PI * 1.64, Math.PI * 0.72, 1.006), teal);
+    for (const phi of [Math.PI * 0.515, Math.PI * 1.45]) add(lathe(prof.slice(3, 13), phi, Math.PI * 0.035, 1.008), orange);
+    const nosePts = [[2.07, -23.75], [2.5, -22.6], [2.8, -21.1]];
+    for (const [a, b] of [[0.68, 0.17], [0.88, 0.11], [1.01, 0.11], [1.15, 0.17]]) add(lathe(nosePts, Math.PI * a, Math.PI * b, 1.01), glass);
+
+    // passenger windows and doors (instanced boxes hugging the cylinder)
+    const winGeo = new THREE.BoxGeometry(0.08, 0.46, 0.3);
+    const doorsZ = [-18.2, -7.5, 4.5, 14.2];
+    const wins = [];
+    for (let z = -16.8; z <= 15.6; z += 0.92) if (doorsZ.every((d) => Math.abs(z - d) > 1.0)) wins.push(z);
+    const winMesh = new THREE.InstancedMesh(winGeo, glass, wins.length * 2);
+    const m4 = new THREE.Matrix4(), q0 = new THREE.Quaternion();
+    wins.forEach((z, i) => {
+      for (const s of [1, -1]) { m4.compose(new THREE.Vector3(s * 2.88, 0.95, z), q0, new THREE.Vector3(1, 1, 1)); winMesh.setMatrixAt(i * 2 + (s > 0 ? 0 : 1), m4); }
+    });
+    g.add(winMesh);
+    // doors: slightly greyer panels following the curve of the fuselage (lathe slices), outlined by darker seams
+    const doorMat = paint(0xd3dae2, 0.35, 0.1), seamMat = paint(0x8f99a4, 0.5, 0.2);
+    for (const z of doorsZ) for (const [a, b] of [[0.474, 0.173], [1.353, 0.173]]) {
+      const pts = (r, dz) => [new THREE.Vector2(r, z - dz), new THREE.Vector2(r, z + dz)];
+      const seam = new THREE.LatheGeometry(pts(3.03, 0.56), 6, Math.PI * (a - 0.012), Math.PI * (b + 0.024)); seam.rotateX(Math.PI / 2); add(seam, seamMat);
+      const door = new THREE.LatheGeometry(pts(3.04, 0.5), 6, Math.PI * a, Math.PI * b); door.rotateX(Math.PI / 2); add(door, doorMat);
+    }
+
+    // Wings: low, swept 31°, 6° dihedral, with orange winglets; wing-root fairing
+    const W_ROOT_X = 2.1, W_Y = -1.75, W_Z = -6.5, HALF = 23.5, ROOT_C = 10.5, TIP_C = 2.6, SWEEP = 31, DIH = 6;
+    const wingPos = (s) => [W_ROOT_X + s, W_Y + s * Math.tan(rad(DIH)), W_Z + s * Math.tan(rad(SWEEP))]; // leading edge at span s
+    const chordAt = (s) => ROOT_C + (TIP_C - ROOT_C) * (s / HALF);
+    for (const side of [1, -1]) {
+      add(sweptSurface({ span: HALF, root: ROOT_C, tip: TIP_C, sweepDeg: SWEEP, dihedralDeg: DIH, thick: 0.11, side }), wingGrey, side * W_ROOT_X, W_Y, W_Z);
+      const [tx, ty, tz] = wingPos(HALF);
+      const wl = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(TIP_C, 0), new THREE.Vector2(TIP_C + 0.9, 2.6), new THREE.Vector2(TIP_C - 0.3, 2.6)]);
+      const wlGeo = new THREE.ExtrudeGeometry(wl, { depth: 0.12, bevelEnabled: false });
+      wlGeo.rotateY(-Math.PI / 2);
+      add(wlGeo, orange, side * tx + side * 0.06, ty + 0.05, tz);
+    }
+    const fairing = new THREE.SphereGeometry(1, 24, 12); fairing.scale(2.9, 1.3, 9.5);
+    add(fairing, white, 0, -2.2, -1.2);
+
+    // Engines: nacelle lathe with an open intake showing a spinning fan and spinner, on a pylon
+    const fans = [];
+    const engine = (s, scale, side) => {
+      const [lx, ly, lz] = wingPos(s);
+      const eg = new THREE.Group();
+      eg.position.set(side * lx, ly - 1.75 * scale, lz - 2.4 * scale);
+      eg.scale.setScalar(scale);
+      g.add(eg);
+      const nac = [[1.22, -3.1], [1.36, -2.85], [1.38, -1.5], [1.3, 0.8], [1.05, 2.4], [0.78, 3.0]];
+      const ng = new THREE.LatheGeometry(nac.map(([r, z]) => new THREE.Vector2(r, z)), 32); ng.rotateX(Math.PI / 2);
+      add(ng, white, 0, 0, 0, eg);
+      const lip = new THREE.TorusGeometry(1.25, 0.11, 10, 32); add(lip, grey, 0, 0, -3.05, eg);
+      const band = new THREE.LatheGeometry([[1.385, -2.2], [1.39, -1.6]].map(([r, z]) => new THREE.Vector2(r, z)), 32); band.rotateX(Math.PI / 2);
+      add(band, teal, 0, 0, 0, eg);
+      const core = new THREE.LatheGeometry([[0.78, 2.9], [0.62, 3.6], [0.25, 4.2], [0.02, 4.35]].map(([r, z]) => new THREE.Vector2(r, z)), 24); core.rotateX(Math.PI / 2);
+      add(core, metalDark, 0, 0, 0, eg);
+      const fan = new THREE.Group(); fan.position.set(0, 0, -2.75); eg.add(fan);
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(1.2, 32), paint(0x1b1e22, 0.6, 0.5)); disc.rotation.y = Math.PI; fan.add(disc);
+      const bladeGeo = new THREE.BoxGeometry(0.16, 1.0, 0.03);
+      for (let b = 0; b < 18; b++) { const bl = new THREE.Mesh(bladeGeo, grey); const a = (b / 18) * Math.PI * 2; bl.position.set(Math.sin(a) * 0.65, Math.cos(a) * 0.65, -0.03); bl.rotation.z = -a; bl.rotation.y = 0.5; fan.add(bl); }
+      const spin = new THREE.ConeGeometry(0.34, 0.75, 20); spin.rotateX(-Math.PI / 2); add(spin, white, 0, 0, -0.35, fan);
+      fans.push(fan);
+      const pylon = new THREE.BoxGeometry(0.32, 1.25, 4.6); add(pylon, white, 0, 1.45, -0.2, eg);
+    };
+    for (const [s, sc] of [[8.6, 1.0], [16.3, 0.9]]) for (const side of [1, -1]) engine(s, sc, side);
+
+    // Tailplane and fin
+    const HS_X = 0.4, HS_Y = 1.25, HS_Z = 19.2;
+    const elevator = new THREE.Group(); elevator.position.set(0, HS_Y + 0.02, HS_Z + 5.4); g.add(elevator); // root trailing edge
+    for (const side of [1, -1]) {
+      add(sweptSurface({ span: 9.2, root: 5.4, tip: 1.9, sweepDeg: 33, dihedralDeg: 7, thick: 0.1, side }), white, side * HS_X, HS_Y, HS_Z);
+      const eGeo = new THREE.BoxGeometry(6.2, 0.1, 0.9); eGeo.translate(side * 3.6, 0, 0.45);
+      const em = add(eGeo, white, 0, 0, 0, elevator); em.rotation.set(0, -side * 0.263, side * 0.122); // trailing-edge sweep and dihedral
+    }
+    const finShape = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(8.6, 0), new THREE.Vector2(11.4, 9.4), new THREE.Vector2(8.6, 9.4)]);
+    const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.42, bevelEnabled: true, bevelSize: 0.08, bevelThickness: 0.08, bevelSegments: 2 });
+    finGeo.rotateY(-Math.PI / 2); finGeo.translate(0.21, 0, 0);
+    const vfin = add(finGeo, teal, 0, 2.2, 15.4);
+    const stripe = new THREE.Shape([new THREE.Vector2(2.6, 2.2), new THREE.Vector2(9.2, 2.2), new THREE.Vector2(10.2, 5.8), new THREE.Vector2(5.8, 5.8)]);
+    const stGeo = new THREE.ExtrudeGeometry(stripe, { depth: 0.6, bevelEnabled: false }); stGeo.rotateY(-Math.PI / 2); stGeo.translate(0.3, 0, 0);
+    add(stGeo, orange, 0, 2.2, 15.4);
+    const rudder = new THREE.Group(); rudder.position.set(0, 2.4, 24.0); rudder.rotation.x = 0.29; g.add(rudder);
+    const rGeo = new THREE.BoxGeometry(0.34, 8.9, 1.5); rGeo.translate(0, 4.45, 0.75); add(rGeo, orange, 0, 0, 0, rudder);
+
+    // Ailerons on the outboard trailing edge
+    const aileron = (side) => {
+      const s = 16.5, [lx, ly, lz] = wingPos(s);
+      const pv = new THREE.Group(); pv.position.set(side * lx, ly + 0.15, lz + chordAt(s) - 0.9); pv.rotation.y = -side * 0.27; g.add(pv);
+      const aGeo = new THREE.BoxGeometry(5.5, 0.12, 0.85); aGeo.translate(0, 0, 0.42); add(aGeo, wingGrey, 0, 0, 0, pv);
+      return pv;
+    };
+    const aileronL = aileron(-1), aileronR = aileron(1);
+
+    // Landing gear: four-wheel bogies under the wings and body, twin nosewheel (scaled with gearPos)
+    const gear = new THREE.Group();
+    const wheel = new THREE.CylinderGeometry(0.62, 0.62, 0.42, 20); wheel.rotateZ(Math.PI / 2);
+    const bogie = (x, z) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.2, 2.2, 10), grey); leg.position.set(x, -2.9, z); gear.add(leg);
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.25, 2.0), metalDark); beam.position.set(x, -3.98, z); gear.add(beam);
+      for (const dz of [-0.75, 0.75]) for (const dx of [-0.36, 0.36]) { const w = new THREE.Mesh(wheel, tyre); w.position.set(x + dx, -3.98, z + dz); gear.add(w); }
+    };
+    bogie(4.6, 1.8); bogie(-4.6, 1.8); bogie(1.6, 4.2); bogie(-1.6, 4.2);
+    const nleg = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 2.0, 10), grey); nleg.position.set(0, -3.05, -19.2); gear.add(nleg);
+    const nwheel = new THREE.CylinderGeometry(0.5, 0.5, 0.36, 18); nwheel.rotateZ(Math.PI / 2);
+    for (const dx of [-0.3, 0.3]) { const w = new THREE.Mesh(nwheel, tyre); w.position.set(dx, -4.1, -19.2); gear.add(w); }
+    gear.traverse((o) => { o.castShadow = true; });
+    g.add(gear);
+
+    // Lights: red left wingtip, green right, white tail strobe, red beacons top and bottom
+    const lamp = (c, x, y, z, r = 0.18) => { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), new THREE.MeshBasicMaterial({ color: c })); m.position.set(x, y, z); g.add(m); return m; };
+    const [tipX, tipY, tipZ] = wingPos(HALF);
+    lamp(0xff2020, -tipX - 0.1, tipY, tipZ + 0.6); lamp(0x20ff40, tipX + 0.1, tipY, tipZ + 0.6);
+    lamp(0xff3030, 0, 3.1, -4, 0.22); lamp(0xff3030, 0, -3.25, 2, 0.22);
+    const strobe = lamp(0xffffff, 0, 3.0, 26.0, 0.25);
+
+    // The game spins ud.prop and toggles its first child; jets spin each fan instead
+    const prop = new THREE.Group(); prop.add(new THREE.Group()); g.add(prop);
+    g.userData = { prop, fans, gear, elevator, rudder, aileronL, aileronR, vfin, strobe, eye: [1.55, 22.0], chaseScale: 4.0 };
+    return g;
+  }
+
+  // ---------------------------------------------------------------------------
   // Scene setup and per-frame update
   // ---------------------------------------------------------------------------
   // Lighting presets: sun position (degrees), sky gradient, haze and light colours
@@ -652,8 +843,11 @@
       this.clouds = buildClouds(scene);
       this.setTimeOfDay(SF.timeOfDay || "day");
       this.rings = buildRings(scene);
-      this.plane = buildTrainer();
-      scene.add(this.plane);
+      // both aircraft are built up front; setAircraft() shows one
+      this.planes = { trainer: buildTrainer(), airliner: buildAirliner() };
+      for (const k of Object.keys(this.planes)) { this.planes[k].visible = false; scene.add(this.planes[k]); }
+      this.plane = this.planes.trainer;
+      this.aircraft = "trainer";
 
       this.cameraMode = 0; // 0 chase, 1 cockpit, 2 orbit
       this.orbit = { yaw: 140, pitch: 12, dist: 28 };
@@ -723,6 +917,18 @@
 
     resetCamera() { this.camPos = null; this.camOff = null; }
 
+    /** Show the model for an aircraft type ("trainer" | "airliner") and rebuild the waypoint rings for its circuit. */
+    setAircraft(name, rings) {
+      this.aircraft = this.planes[name] ? name : "trainer";
+      for (const k of Object.keys(this.planes)) this.planes[k].visible = false;
+      this.plane = this.planes[this.aircraft];
+      if (rings) {
+        this.rings.forEach((m) => { this.scene.remove(m); m.geometry.dispose(); m.material.dispose(); });
+        this.rings = buildRings(this.scene, rings);
+      }
+      this.resetCamera();
+    }
+
     /** state: render (interpolated) aircraft state; dt: frame time; nextRing: index of the ring to fly next */
     update(state, dt, nextRing, passed) {
       const p = state.pos, q = state.quat;
@@ -738,6 +944,7 @@
       this.propAngle += dt * (8 + 60 * state.throttle);
       ud.prop.rotation.z = this.propAngle;
       ud.prop.children[0].visible = state.throttle < 0.15;
+      if (ud.fans) for (const f of ud.fans) f.rotation.z = this.propAngle * 0.6; // turbofans
       this.strobeT = ((this.strobeT || 0) + dt) % 1.2;
       ud.strobe.visible = this.strobeT < 0.06;
       plane.visible = this.cameraMode !== 1;
@@ -775,7 +982,8 @@
       const fwd = [-ax.back[0], -ax.back[1], -ax.back[2]], up = ax.up;
       const p = state.pos, cam = this.camera;
       if (this.cameraMode === 1) {
-        const eye = [0, 1, 2].map((i) => p[i] + up[i] * 0.78 + fwd[i] * 0.45);
+        const [eyeUp, eyeFwd] = this.plane.userData.eye || [0.78, 0.45];
+        const eye = [0, 1, 2].map((i) => p[i] + up[i] * eyeUp + fwd[i] * eyeFwd);
         cam.position.set(eye[0], eye[1], eye[2]);
         cam.up.set(up[0], up[1], up[2]);
         cam.lookAt(eye[0] + fwd[0] * 100, eye[1] + fwd[1] * 100, eye[2] + fwd[2] * 100);
@@ -784,7 +992,8 @@
       cam.up.set(0, 1, 0);
       if (this.cameraMode === 2) {
         const o = this.orbit, yr = rad(o.yaw), pr = rad(o.pitch);
-        let ex = p[0] + o.dist * Math.cos(pr) * Math.sin(yr), ey = p[1] + o.dist * Math.sin(pr), ez = p[2] + o.dist * Math.cos(pr) * Math.cos(yr);
+        const od = o.dist * (this.plane.userData.chaseScale || 1);
+        let ex = p[0] + od * Math.cos(pr) * Math.sin(yr), ey = p[1] + od * Math.sin(pr), ez = p[2] + od * Math.cos(pr) * Math.cos(yr);
         ey = Math.max(ey, W.terrainHeight(ex, ez) + 1.5);
         cam.position.set(ex, ey, ez);
         cam.lookAt(p[0], p[1] + 0.5, p[2]);
@@ -800,8 +1009,9 @@
       // The spring works on the camera's offset from the aircraft (not its world position), so it lags
       // behind turns and pitch changes like a real chase plane without falling behind at speed.
       const pv = new THREE.Vector3(p[0], p[1], p[2]);
-      const wantOff = new THREE.Vector3(-tr[0] * C.CHASE_DISTANCE, -tr[1] * C.CHASE_DISTANCE + C.CHASE_HEIGHT, -tr[2] * C.CHASE_DISTANCE);
-      const lookOff = new THREE.Vector3(fwd[0] * 14, fwd[1] * 14 + 0.6, fwd[2] * 14);
+      const cs = this.plane.userData.chaseScale || 1, cd = C.CHASE_DISTANCE * cs; // bigger aircraft, camera further back
+      const wantOff = new THREE.Vector3(-tr[0] * cd, -tr[1] * cd + C.CHASE_HEIGHT * cs, -tr[2] * cd);
+      const lookOff = new THREE.Vector3(fwd[0] * 14 * cs, (fwd[1] * 14 + 0.6) * cs, fwd[2] * 14 * cs);
       // let the horizon tilt part of the way with the bank, as a chase pilot formating on the wing would see it
       const wantUp = new THREE.Vector3(up[0] * C.CHASE_ROLL_FOLLOW, 1 - C.CHASE_ROLL_FOLLOW + up[1] * C.CHASE_ROLL_FOLLOW, up[2] * C.CHASE_ROLL_FOLLOW).normalize();
       if (!this.camOff) { this.camOff = wantOff.clone(); this.camLookOff = lookOff.clone(); this.camUp = wantUp.clone(); }

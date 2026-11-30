@@ -174,7 +174,7 @@
       // ---- camera / keys box (bottom right) ----
       const kw = 330 * sc, kh = 70 * sc, kx = W - kw - 14 * sc, ky = H - kh - 14 * sc;
       this.panel(kx, ky, kw, kh);
-      this.text(`CAM [C]: ${info.camName.toUpperCase()}   TRAINER`, kx + 10 * sc, ky + 16 * sc, fs(13), col);
+      this.text(`CAM [C]: ${info.camName.toUpperCase()}   ${(info.aircraftName || "Trainer").toUpperCase()}`, kx + 10 * sc, ky + 16 * sc, fs(13), col);
       this.text(`RINGS: ${info.passed}/${rings.length}`, kx + 10 * sc, ky + 36 * sc, fs(13), col);
       this.text(info.demo ? "[ESC] MENU  [R] RESTART  [SPACE] 2X" : "[ESC] MENU  [R] RESTART  [T] AUTO-TRIM", kx + 10 * sc, ky + 56 * sc, fs(12), DIM);
 
