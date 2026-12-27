@@ -4,6 +4,30 @@ A browser port of the Skyline 3D Flight Simulator, packaged as an [OpenGame](htt
 
 ![Skyline Flight](cover.webp)
 
+## Screenshots
+
+**The four aircraft**
+
+| | |
+| --- | --- |
+| ![Turboprop climbing out of Skyline Field](images/turboprop.jpg) | ![Trainer climbing past the tower and terminal](images/trainer.jpg) |
+| Turboprop: single-engine, low wing (default) | Trainer: high-wing single prop |
+| ![Business Jet climbing out](images/bizjet.jpg) | ![Airliner lifting off Runway 36](images/airliner.jpg) |
+| Business Jet: twin rear engines, T-tail | Airliner: four-engine widebody |
+
+**Flying**
+
+| | |
+| --- | --- |
+| ![Main menu with aircraft and sky choices](images/menu.jpg) | ![Chase camera in a turn towards the next ring](images/chase-turn.jpg) |
+| Main menu: modes, aircraft (K) and sky (N) | Chase camera in a turn, next ring ahead |
+| ![Cockpit view with the HUD on final approach](images/cockpit-final.jpg) | ![Airliner flaring for touchdown at sunset](images/sunset-landing.jpg) |
+| Cockpit view with the HUD on final | Sunset landing flare |
+| ![Landing scorecard with an S grade](images/scorecard.jpg) | |
+| Landing scorecard | |
+
+All screenshots are from Demo Flight, rendered by the game itself.
+
 ## Play
 
 - **Easiest:** double-click `index.html`. It runs from the file system in Chrome, Edge or Firefox.
@@ -11,19 +35,6 @@ A browser port of the Skyline 3D Flight Simulator, packaged as an [OpenGame](htt
 - **In OpenGame:** copy this folder to `$MOTION_DATA_DIR/games/skyline-flight/` and it shows up in the Game Studio. There you can run validate, playtest and publish on it.
 
 Add `?demo`, `?free` or `?approach` to the URL to skip the menu, `?aircraft=turboprop`, `trainer`, `bizjet` or `airliner` to pick the plane, `?tod=day`, `?tod=golden` or `?tod=sunset` to pick the sky, and `?fps` to show the frame rate.
-
-## Screenshots
-
-| | |
-| --- | --- |
-| ![Main menu with the aircraft and sky choices](docs/menu.jpg) | ![Turboprop flying the ring circuit at golden hour](docs/turboprop-circuit.jpg) |
-| Main menu: pick a mode, an aircraft (K) and a sky (N) | Turboprop on the practice circuit, chase camera |
-| ![Trainer climbing out over the crop fields](docs/trainer-climb.jpg) | ![Business jet at sunset](docs/bizjet-sunset.jpg) |
-| Trainer climbing out of Skyline Field, midday | Business Jet at sunset, free-orbit camera |
-| ![Airliner turning final through the last ring](docs/airliner-final.jpg) | ![Cockpit view on the Final Approach Challenge](docs/cockpit-view.jpg) |
-| Airliner through the last ring, runway ahead | Cockpit view with the pitch ladder on final approach |
-| ![Landing scorecard](docs/scorecard.jpg) | |
-| Landing scorecard after the demo flight | |
 
 ## What's in it
 
