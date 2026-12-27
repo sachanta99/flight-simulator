@@ -36,7 +36,7 @@ All screenshots are from Demo Flight, rendered by the game itself.
 
 Add `?demo`, `?free` or `?approach` to the URL to skip the menu, `?aircraft=turboprop`, `trainer`, `bizjet` or `airliner` to pick the plane, `?tod=day`, `?tod=golden` or `?tod=sunset` to pick the sky, and `?fps` to show the frame rate.
 
-## What's in this first stage
+## What's in it
 
 - Four aircraft, picked on the menu or with K: a low-wing Turboprop (default), a high-wing Trainer, a twin-engine Business Jet and a four-engine Airliner. Each has its own 6-DOF tuning, practice circuit and camera distance, and a detailed model built in code (`src/aircraft.js` and `src/scene.js`).
 - Skyline Field (runway with markings, PAPI lights, taxiway, terminal, tower and hangars), Skyline town, the lake, hills, the mountain ring, about 9,000 trees and clouds.
